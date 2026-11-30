@@ -94,8 +94,18 @@ pub fn render(ui: &mut egui::Ui, state: &mut AppState, accent: ThemeAccent) {
                     },
                 );
 
-                p.text(
-                    Pos2::new(rect.min.x + 16.0, rect.center().y),
+                // Mode SVG icon
+                let icon_rect = Rect::from_min_size(
+                    Pos2::new(rect.min.x + 15.0, rect.center().y - 8.0),
+                    Vec2::splat(16.0),
+                );
+                let icon_col = if active { mode_theme.main } else { TEXT_MID };
+                egui::Image::new(power_mode_icon(mode))
+                    .tint(icon_col)
+                    .paint_at(ui, icon_rect);
+
+                ui.painter().text(
+                    Pos2::new(rect.min.x + 38.0, rect.center().y),
                     egui::Align2::LEFT_CENTER,
                     mode.label().to_uppercase(),
                     FontId::monospace(11.5),
@@ -103,7 +113,7 @@ pub fn render(ui: &mut egui::Ui, state: &mut AppState, accent: ThemeAccent) {
                 );
 
                 if active {
-                    p.text(
+                    ui.painter().text(
                         Pos2::new(rect.max.x - 10.0, rect.center().y),
                         egui::Align2::RIGHT_CENTER,
                         "ACTIVE",
@@ -316,6 +326,15 @@ pub fn render(ui: &mut egui::Ui, state: &mut AppState, accent: ThemeAccent) {
             }
         });
     });
+}
+
+fn power_mode_icon(mode: PowerMode) -> egui::ImageSource<'static> {
+    match mode {
+        PowerMode::Performance => egui::include_image!("../../assets/mode/performance.svg"),
+        PowerMode::Entertainment => egui::include_image!("../../assets/mode/entertainment.svg"),
+        PowerMode::PowerSaving => egui::include_image!("../../assets/mode/power_saving.svg"),
+        PowerMode::Quiet => egui::include_image!("../../assets/mode/quiet.svg"),
+    }
 }
 
 fn tactical_switch(
