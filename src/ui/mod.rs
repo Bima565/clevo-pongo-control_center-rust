@@ -5,15 +5,12 @@ pub mod system;
 use eframe::egui::{self, Color32, FontId, Pos2, Rect, RichText, Shape, Stroke, Vec2};
 use std::f32::consts::PI;
 
-// Obsidian Carbon + Electric Crimson / Coral HUD Palette (distinct from Windows & Clevo Cyan)
+// Obsidian Carbon Base Palette
 pub const BG_VOID: Color32 = Color32::from_rgb(10, 11, 15);
 pub const BG_PANEL: Color32 = Color32::from_rgb(16, 18, 24);
 pub const BG_PANEL_ALT: Color32 = Color32::from_rgb(22, 25, 34);
 pub const BORDER_DIM: Color32 = Color32::from_rgb(38, 43, 56);
 pub const BORDER_BRIGHT: Color32 = Color32::from_rgb(64, 72, 92);
-
-pub const ACCENT: Color32 = Color32::from_rgb(255, 59, 92); // Electric Crimson-Coral
-pub const ACCENT_DIM: Color32 = Color32::from_rgb(68, 20, 32);
 
 pub const CYBER_ICE: Color32 = Color32::from_rgb(125, 211, 252);
 pub const EMERALD: Color32 = Color32::from_rgb(52, 211, 153);
@@ -23,7 +20,40 @@ pub const TEXT_HI: Color32 = Color32::from_rgb(244, 246, 251);
 pub const TEXT_MID: Color32 = Color32::from_rgb(160, 169, 188);
 pub const TEXT_LOW: Color32 = Color32::from_rgb(98, 106, 124);
 
-/// Draws a subtle dot-grid background on the main canvas so it feels like a precision HUD.
+/// Dynamic accent colors derived from the active PowerMode profile.
+#[derive(Debug, Clone, Copy)]
+pub struct ThemeAccent {
+    pub main: Color32,
+    pub dim: Color32,
+    pub border: Color32,
+}
+
+impl ThemeAccent {
+    pub fn from_rgb(rgb: [f32; 3]) -> Self {
+        let r = rgb[0].clamp(0.0, 255.0) as u8;
+        let g = rgb[1].clamp(0.0, 255.0) as u8;
+        let b = rgb[2].clamp(0.0, 255.0) as u8;
+
+        // Blend main color with BG_PANEL (16, 18, 24) for subtle dark fill & border
+        let dim = Color32::from_rgb(
+            (16.0 + (r as f32 - 16.0) * 0.22) as u8,
+            (18.0 + (g as f32 - 18.0) * 0.22) as u8,
+            (24.0 + (b as f32 - 24.0) * 0.22) as u8,
+        );
+        let border = Color32::from_rgb(
+            (24.0 + (r as f32 - 24.0) * 0.36) as u8,
+            (28.0 + (g as f32 - 28.0) * 0.36) as u8,
+            (36.0 + (b as f32 - 36.0) * 0.36) as u8,
+        );
+        Self {
+            main: Color32::from_rgb(r, g, b),
+            dim,
+            border,
+        }
+    }
+}
+
+/// Draws a subtle dot-grid background on the main canvas.
 pub fn paint_hud_grid(painter: &egui::Painter, rect: Rect) {
     let step = 24.0_f32;
     let dot_col = Color32::from_rgb(24, 27, 36);
@@ -38,9 +68,10 @@ pub fn paint_hud_grid(painter: &egui::Painter, rect: Rect) {
     }
 }
 
-/// Filled HUD card wrapper that paints background first, then content, then chamfered frame.
+/// Filled HUD card wrapper that paints chamfered background + corner accent brackets.
 pub fn hud_panel(
     ui: &mut egui::Ui,
+    accent: ThemeAccent,
     accent_corner: bool,
     add_contents: impl FnOnce(&mut egui::Ui),
 ) {
@@ -63,18 +94,14 @@ pub fn hud_panel(
         Pos2::new(r.min.x, r.min.y + cut),
     ];
 
-    let border_col = if accent_corner {
-        Color32::from_rgb(76, 36, 46)
-    } else {
-        BORDER_DIM
-    };
+    let border_col = if accent_corner { accent.border } else { BORDER_DIM };
     ui.painter().set(
         where_to_put_bg,
         Shape::convex_polygon(pts, BG_PANEL, Stroke::new(1.0_f32, border_col)),
     );
 
     let p = ui.painter();
-    let tick = if accent_corner { ACCENT } else { BORDER_BRIGHT };
+    let tick = if accent_corner { accent.main } else { BORDER_BRIGHT };
     let b = 9.0_f32;
     p.line_segment(
         [Pos2::new(r.max.x - b, r.min.y), Pos2::new(r.max.x, r.min.y)],
@@ -94,36 +121,32 @@ pub fn hud_panel(
     );
 }
 
-pub fn hud_header(ui: &mut egui::Ui, tag: &str, title: &str, right_badge: Option<&str>) {
+pub fn hud_header(
+    ui: &mut egui::Ui,
+    accent: ThemeAccent,
+    tag: &str,
+    title: &str,
+    right_badge: Option<&str>,
+) {
     ui.horizontal(|ui| {
         ui.label(
             RichText::new(tag)
                 .monospace()
                 .size(10.5)
                 .strong()
-                .color(ACCENT),
+                .color(accent.main),
         );
-        ui.label(
-            RichText::new(title)
-                .size(13.0)
-                .strong()
-                .color(TEXT_HI),
-        );
+        ui.label(RichText::new(title).size(13.0).strong().color(TEXT_HI));
         if let Some(badge) = right_badge {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.label(
-                    RichText::new(badge)
-                        .monospace()
-                        .size(10.5)
-                        .color(TEXT_MID),
-                );
+                ui.label(RichText::new(badge).monospace().size(10.5).color(TEXT_MID));
             });
         }
     });
     ui.add_space(8.0);
 }
 
-/// Draws a sleek circular telemetry arc gauge (240-degree sweep) with center readout.
+/// Draws a sleek circular telemetry arc gauge (250-degree sweep) with center readout.
 pub fn arc_gauge(
     ui: &mut egui::Ui,
     diameter: f32,
@@ -142,7 +165,6 @@ pub fn arc_gauge(
     let total_sweep = 250.0_f32.to_radians();
     let steps = 40usize;
 
-    // Background track
     let mut bg_pts = Vec::with_capacity(steps + 1);
     for i in 0..=steps {
         let t = i as f32 / steps as f32;
@@ -151,7 +173,6 @@ pub fn arc_gauge(
     }
     painter.add(Shape::line(bg_pts, Stroke::new(7.0_f32, BG_PANEL_ALT)));
 
-    // Subtle outer tick marks
     for i in 0..=10 {
         let t = i as f32 / 10.0;
         let a = start_angle + total_sweep * t;
@@ -166,7 +187,6 @@ pub fn arc_gauge(
         );
     }
 
-    // Active arc fill
     let frac = fraction.clamp(0.02, 1.0);
     let active_steps = ((steps as f32 * frac).round() as usize).max(2);
     let mut fg_pts = Vec::with_capacity(active_steps + 1);
@@ -179,7 +199,6 @@ pub fn arc_gauge(
     painter.add(Shape::line(fg_pts.clone(), Stroke::new(13.0_f32, glow_col)));
     painter.add(Shape::line(fg_pts, Stroke::new(6.0_f32, color)));
 
-    // Center telemetry text
     painter.text(
         Pos2::new(center.x, center.y - 6.0),
         egui::Align2::CENTER_CENTER,
@@ -203,8 +222,14 @@ pub fn arc_gauge(
     );
 }
 
-/// Draws a segmented LED bar meter (like hardware audio/RPM meters).
-pub fn segmented_bar(ui: &mut egui::Ui, label: &str, value_text: &str, fraction: f32, active_col: Color32) {
+/// Draws a segmented LED bar meter.
+pub fn segmented_bar(
+    ui: &mut egui::Ui,
+    label: &str,
+    value_text: &str,
+    fraction: f32,
+    active_col: Color32,
+) {
     ui.horizontal(|ui| {
         ui.label(RichText::new(label).size(11.5).color(TEXT_MID));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -229,27 +254,29 @@ pub fn segmented_bar(ui: &mut egui::Ui, label: &str, value_text: &str, fraction:
 
     for i in 0..segments {
         let x = rect.min.x + i as f32 * (seg_w + gap);
-        let srect = Rect::from_min_size(Pos2::new(x, rect.min.y), Vec2::new(seg_w.max(2.0), rect.height()));
+        let srect = Rect::from_min_size(
+            Pos2::new(x, rect.min.y),
+            Vec2::new(seg_w.max(2.0), rect.height()),
+        );
         let col = if i < lit { active_col } else { BG_PANEL_ALT };
         painter.rect_filled(srect, 1.5, col);
     }
 }
 
-/// Draws a small crisp vector fan icon (4 curved blades).
+/// Draws a small crisp vector fan icon (4 blades).
 pub fn paint_fan_icon(painter: &egui::Painter, center: Pos2, radius: f32, color: Color32) {
     painter.circle_stroke(center, radius, Stroke::new(1.2_f32, color));
     painter.circle_filled(center, radius * 0.24, color);
     for i in 0..4 {
         let a = (i as f32) * (PI / 2.0) + 0.35;
-        let tip = Pos2::new(center.x + radius * 0.8 * a.cos(), center.y + radius * 0.8 * a.sin());
+        let tip = Pos2::new(
+            center.x + radius * 0.8 * a.cos(),
+            center.y + radius * 0.8 * a.sin(),
+        );
         let side = Pos2::new(
             center.x + radius * 0.55 * (a + 0.45).cos(),
             center.y + radius * 0.55 * (a + 0.45).sin(),
         );
-        painter.add(Shape::convex_polygon(
-            vec![center, tip, side],
-            color,
-            Stroke::NONE,
-        ));
+        painter.add(Shape::convex_polygon(vec![center, tip, side], color, Stroke::NONE));
     }
 }

@@ -2,16 +2,16 @@ use eframe::egui::{self, Color32, FontId, Pos2, Rect, RichText, Stroke, Vec2};
 
 use crate::state::{AppState, FanMode, PowerMode};
 use crate::ui::{
-    arc_gauge, hud_header, hud_panel, paint_fan_icon, segmented_bar, ACCENT, ACCENT_DIM, AMBER,
+    arc_gauge, hud_header, hud_panel, paint_fan_icon, segmented_bar, ThemeAccent, AMBER,
     BG_PANEL_ALT, BORDER_BRIGHT, BORDER_DIM, CYBER_ICE, EMERALD, TEXT_HI, TEXT_LOW, TEXT_MID,
 };
 
-pub fn render(ui: &mut egui::Ui, state: &mut AppState) {
+pub fn render(ui: &mut egui::Ui, state: &mut AppState, accent: ThemeAccent) {
     // ROW 1: CPU Arc Telemetry | Center Power Profile Deck | GPU Arc Telemetry
     ui.columns(3, |cols| {
         // Left: CPU HUD Card
-        hud_panel(&mut cols[0], true, |ui| {
-            hud_header(ui, "CPU //", "i7-12650H", Some("10C / 16T"));
+        hud_panel(&mut cols[0], accent, true, |ui| {
+            hud_header(ui, accent, "CPU //", "i7-12650H", Some("10C / 16T"));
             ui.horizontal(|ui| {
                 arc_gauge(
                     ui,
@@ -20,7 +20,7 @@ pub fn render(ui: &mut egui::Ui, state: &mut AppState) {
                     &format!("{}", state.cpu_clock_mhz),
                     "MHz",
                     "CLOCK",
-                    ACCENT,
+                    accent.main,
                 );
                 ui.add_space(6.0);
                 ui.vertical(|ui| {
@@ -31,7 +31,7 @@ pub fn render(ui: &mut egui::Ui, state: &mut AppState) {
                             .monospace()
                             .size(26.0)
                             .strong()
-                            .color(if state.cpu_temp_c >= 80 { ACCENT } else { AMBER }),
+                            .color(accent.main),
                     );
                     ui.add_space(12.0);
                     segmented_bar(
@@ -39,42 +39,60 @@ pub fn render(ui: &mut egui::Ui, state: &mut AppState) {
                         "LOAD",
                         &format!("{}%", state.cpu_usage_pct),
                         state.cpu_usage_pct as f32 / 100.0,
-                        ACCENT,
+                        accent.main,
                     );
                 });
             });
         });
 
-        // Center: Power Profile Switchboard
-        hud_panel(&mut cols[1], false, |ui| {
-            hud_header(ui, "PWR //", "DRIVE MODE", Some("PROFILE"));
+        // Center: Power Profile Switchboard (each profile shows its signature color swatch!)
+        hud_panel(&mut cols[1], accent, true, |ui| {
+            hud_header(ui, accent, "PWR //", "DRIVE MODE", Some("PROFILE"));
             for mode in PowerMode::ALL {
                 let active = state.power_mode == mode;
-                let (rect, resp) =
-                    ui.allocate_exact_size(Vec2::new(ui.available_width(), 30.0), egui::Sense::click());
+                let mode_theme = ThemeAccent::from_rgb(mode.accent_rgb());
+                let (rect, resp) = ui.allocate_exact_size(
+                    Vec2::new(ui.available_width(), 30.0),
+                    egui::Sense::click(),
+                );
                 let p = ui.painter();
 
                 let fill = if active {
-                    ACCENT_DIM
+                    mode_theme.dim
                 } else if resp.hovered() {
                     Color32::from_rgb(28, 32, 43)
                 } else {
                     BG_PANEL_ALT
                 };
                 let stroke = if active {
-                    Stroke::new(1.2_f32, ACCENT)
+                    Stroke::new(1.3_f32, mode_theme.main)
+                } else if resp.hovered() {
+                    Stroke::new(1.0_f32, mode_theme.border)
                 } else {
                     Stroke::new(1.0_f32, BORDER_DIM)
                 };
 
                 p.rect(rect, 4.0, fill, stroke, egui::StrokeKind::Inside);
 
-                // Left LED bar
+                // Left LED bar uses that mode's signature color
                 let led = Rect::from_min_size(
                     Pos2::new(rect.min.x + 5.0, rect.min.y + 6.0),
                     Vec2::new(3.5, rect.height() - 12.0),
                 );
-                p.rect_filled(led, 1.5, if active { ACCENT } else { BORDER_DIM });
+                p.rect_filled(
+                    led,
+                    1.5,
+                    if active {
+                        mode_theme.main
+                    } else {
+                        Color32::from_rgba_unmultiplied(
+                            mode_theme.main.r(),
+                            mode_theme.main.g(),
+                            mode_theme.main.b(),
+                            70,
+                        )
+                    },
+                );
 
                 p.text(
                     Pos2::new(rect.min.x + 16.0, rect.center().y),
@@ -90,7 +108,7 @@ pub fn render(ui: &mut egui::Ui, state: &mut AppState) {
                         egui::Align2::RIGHT_CENTER,
                         "ACTIVE",
                         FontId::monospace(9.5),
-                        ACCENT,
+                        mode_theme.main,
                     );
                 }
 
@@ -102,8 +120,8 @@ pub fn render(ui: &mut egui::Ui, state: &mut AppState) {
         });
 
         // Right: GPU HUD Card
-        hud_panel(&mut cols[2], true, |ui| {
-            hud_header(ui, "GPU //", "RTX 2050", Some("4GB GDDR6"));
+        hud_panel(&mut cols[2], accent, true, |ui| {
+            hud_header(ui, accent, "GPU //", "RTX 2050", Some("4GB GDDR6"));
             ui.horizontal(|ui| {
                 arc_gauge(
                     ui,
@@ -140,25 +158,34 @@ pub fn render(ui: &mut egui::Ui, state: &mut AppState) {
 
     ui.add_space(12.0);
 
-    // ROW 2: Cooling / Fan Control Deck (left) | Hardware Switches & Display (right)
+    // ROW 2: Cooling / Fan Control Deck (left) | Hardware Switches (right)
     ui.columns(2, |cols| {
-        // Left Column: Cooling Deck + Memory/Storage mini-rings
         cols[0].vertical(|ui| {
-            hud_panel(ui, false, |ui| {
+            hud_panel(ui, accent, false, |ui| {
                 ui.horizontal(|ui| {
-                    let (icon_r, _) = ui.allocate_exact_size(Vec2::splat(18.0), egui::Sense::hover());
-                    paint_fan_icon(ui.painter(), icon_r.center(), 8.0, ACCENT);
-                    ui.label(RichText::new("COOLING // FAN MATRIX").monospace().size(12.0).strong().color(TEXT_HI));
+                    let (icon_r, _) =
+                        ui.allocate_exact_size(Vec2::splat(18.0), egui::Sense::hover());
+                    paint_fan_icon(ui.painter(), icon_r.center(), 8.0, accent.main);
+                    ui.label(
+                        RichText::new("COOLING // FAN MATRIX")
+                            .monospace()
+                            .size(12.0)
+                            .strong()
+                            .color(TEXT_HI),
+                    );
 
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         for mode in FanMode::ALL.into_iter().rev() {
                             let sel = state.fan_mode == mode;
-                            let (r, resp) = ui.allocate_exact_size(Vec2::new(66.0, 22.0), egui::Sense::click());
+                            let (r, resp) = ui.allocate_exact_size(
+                                Vec2::new(66.0, 22.0),
+                                egui::Sense::click(),
+                            );
                             ui.painter().rect(
                                 r,
                                 3.0,
-                                if sel { ACCENT_DIM } else { BG_PANEL_ALT },
-                                Stroke::new(1.0_f32, if sel { ACCENT } else { BORDER_DIM }),
+                                if sel { accent.dim } else { BG_PANEL_ALT },
+                                Stroke::new(1.0_f32, if sel { accent.main } else { BORDER_DIM }),
                                 egui::StrokeKind::Inside,
                             );
                             ui.painter().text(
@@ -182,7 +209,7 @@ pub fn render(ui: &mut egui::Ui, state: &mut AppState) {
                     &format!("CPU FAN  //  {} RPM", state.cpu_fan_rpm),
                     &format!("{}%", state.cpu_fan_pct),
                     state.cpu_fan_pct as f32 / 100.0,
-                    CYBER_ICE,
+                    accent.main,
                 );
                 ui.add_space(8.0);
                 segmented_bar(
@@ -190,13 +217,18 @@ pub fn render(ui: &mut egui::Ui, state: &mut AppState) {
                     &format!("GPU FAN  //  {} RPM", state.gpu_fan_rpm),
                     &format!("{}%", state.gpu_fan_pct),
                     state.gpu_fan_pct as f32 / 100.0,
-                    CYBER_ICE,
+                    accent.main,
                 );
 
                 if state.fan_mode == FanMode::Custom {
                     ui.add_space(8.0);
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new("MANUAL DUTY").monospace().size(10.5).color(ACCENT));
+                        ui.label(
+                            RichText::new("MANUAL DUTY")
+                                .monospace()
+                                .size(10.5)
+                                .color(accent.main),
+                        );
                         ui.add(egui::Slider::new(&mut state.custom_fan_duty, 20..=100).suffix("%"));
                     });
                 }
@@ -205,8 +237,8 @@ pub fn render(ui: &mut egui::Ui, state: &mut AppState) {
             ui.add_space(10.0);
 
             // Memory & Storage + Blue Light
-            hud_panel(ui, false, |ui| {
-                hud_header(ui, "SYS //", "RESOURCES & DISPLAY", None);
+            hud_panel(ui, accent, false, |ui| {
+                hud_header(ui, accent, "SYS //", "RESOURCES & DISPLAY", None);
                 ui.horizontal(|ui| {
                     arc_gauge(
                         ui,
@@ -241,7 +273,7 @@ pub fn render(ui: &mut egui::Ui, state: &mut AppState) {
                                 .monospace()
                                 .size(20.0)
                                 .strong()
-                                .color(AMBER),
+                                .color(accent.main),
                         );
                         ui.add_space(6.0);
                         ui.add(
@@ -253,9 +285,9 @@ pub fn render(ui: &mut egui::Ui, state: &mut AppState) {
             });
         });
 
-        // Right Column: 9 Tactical Hardware Toggle Switches (3x3 custom drawn)
-        hud_panel(&mut cols[1], false, |ui| {
-            hud_header(ui, "IO //", "HARDWARE SWITCHES", Some("9 CHANNELS"));
+        // Right Column: 9 Tactical Hardware Toggle Switches
+        hud_panel(&mut cols[1], accent, false, |ui| {
+            hud_header(ui, accent, "IO //", "HARDWARE SWITCHES", Some("9 CHANNELS"));
 
             let switches: [(&str, &str, &mut bool); 9] = [
                 ("WIN", "Win Lock", &mut state.prefs.win_key_lock),
@@ -274,7 +306,7 @@ pub fn render(ui: &mut egui::Ui, state: &mut AppState) {
                 ui.columns(3, |rcols| {
                     for col in rcols.iter_mut() {
                         if let Some((code, name, flag)) = iter.next() {
-                            tactical_switch(col, code, name, flag);
+                            tactical_switch(col, accent, code, name, flag);
                         }
                     }
                 });
@@ -286,21 +318,27 @@ pub fn render(ui: &mut egui::Ui, state: &mut AppState) {
     });
 }
 
-fn tactical_switch(ui: &mut egui::Ui, code: &str, label: &str, active: &mut bool) {
+fn tactical_switch(
+    ui: &mut egui::Ui,
+    accent: ThemeAccent,
+    code: &str,
+    label: &str,
+    active: &mut bool,
+) {
     let w = ui.available_width();
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 72.0), egui::Sense::click());
     let p = ui.painter();
 
     let is_on = *active;
     let fill = if is_on {
-        ACCENT_DIM
+        accent.dim
     } else if resp.hovered() {
         Color32::from_rgb(28, 32, 43)
     } else {
         BG_PANEL_ALT
     };
     let border = if is_on {
-        Stroke::new(1.3_f32, ACCENT)
+        Stroke::new(1.3_f32, accent.main)
     } else if resp.hovered() {
         Stroke::new(1.0_f32, BORDER_BRIGHT)
     } else {
@@ -309,20 +347,17 @@ fn tactical_switch(ui: &mut egui::Ui, code: &str, label: &str, active: &mut bool
 
     p.rect(rect, 6.0, fill, border, egui::StrokeKind::Inside);
 
-    // Top-right LED status dot
     let dot_pos = Pos2::new(rect.max.x - 12.0, rect.min.y + 12.0);
-    p.circle_filled(dot_pos, 3.5, if is_on { ACCENT } else { BORDER_DIM });
+    p.circle_filled(dot_pos, 3.5, if is_on { accent.main } else { BORDER_DIM });
 
-    // Monospace code badge (top-left)
     p.text(
         Pos2::new(rect.min.x + 10.0, rect.min.y + 14.0),
         egui::Align2::LEFT_CENTER,
         code,
         FontId::monospace(14.0),
-        if is_on { ACCENT } else { TEXT_LOW },
+        if is_on { accent.main } else { TEXT_LOW },
     );
 
-    // Label (bottom-left)
     p.text(
         Pos2::new(rect.min.x + 10.0, rect.max.y - 16.0),
         egui::Align2::LEFT_CENTER,

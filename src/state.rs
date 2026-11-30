@@ -32,12 +32,12 @@ impl PowerMode {
         }
     }
 
-    pub fn desc(self) -> &'static str {
+    pub fn accent_rgb(self) -> [f32; 3] {
         match self {
-            Self::Performance => "Max CPU/GPU boost & aggressive cooling",
-            Self::Entertainment => "Balanced power for gaming & media",
-            Self::PowerSaving => "Extended battery life, lower clocks",
-            Self::Quiet => "Low acoustics with gentle fan curve",
+            Self::Performance => [255.0, 152.0, 24.0],  // Fiery Orange-Gold
+            Self::Entertainment => [28.0, 176.0, 255.0], // Electric Blue
+            Self::PowerSaving => [74.0, 222.0, 64.0],   // Neon Green
+            Self::Quiet => [86.0, 206.0, 196.0],        // Cool Teal
         }
     }
 }
@@ -80,8 +80,79 @@ pub struct PreferencesState {
     pub scr_lock: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeyboardEffectKind {
+    Static,
+    Breathe,
+    NewColourBreathe,
+    ColourTransform,
+    Strobe,
+    MusicAdaptive,
+    RgbZones,
+    TypingBoost,
+    ScreenReactive,
+}
+
+impl KeyboardEffectKind {
+    pub const ALL: [Self; 9] = [
+        Self::Static,
+        Self::Breathe,
+        Self::NewColourBreathe,
+        Self::ColourTransform,
+        Self::Strobe,
+        Self::MusicAdaptive,
+        Self::RgbZones,
+        Self::TypingBoost,
+        Self::ScreenReactive,
+    ];
+
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::Static => "00",
+            Self::Breathe => "01",
+            Self::NewColourBreathe => "02",
+            Self::ColourTransform => "03",
+            Self::Strobe => "04",
+            Self::MusicAdaptive => "05",
+            Self::RgbZones => "06",
+            Self::TypingBoost => "07",
+            Self::ScreenReactive => "08",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Static => "Static Color",
+            Self::Breathe => "Breathe",
+            Self::NewColourBreathe => "New Colour Breathe",
+            Self::ColourTransform => "Colour Transform",
+            Self::Strobe => "Strobe Transform",
+            Self::MusicAdaptive => "Music Adaptive",
+            Self::RgbZones => "RGB Zone Test",
+            Self::TypingBoost => "Typing Boost",
+            Self::ScreenReactive => "Screen Reactive",
+        }
+    }
+
+    pub fn description(self) -> &'static str {
+        match self {
+            Self::Static => "Solid single-zone custom RGB color.",
+            Self::Breathe => "Classic breathing pulse through primary RGB colors.",
+            Self::NewColourBreathe => "Dynamic multi-color breathing cycle.",
+            Self::ColourTransform => "Smooth and continuous RGB color wave.",
+            Self::Strobe => "Dynamic strobe with smooth fade-in & fade-out.",
+            Self::MusicAdaptive => "Real-time audio visualizer reacting to PC music (WASAPI).",
+            Self::RgbZones => "Diagnostic test cycling hardware R / G / B zones.",
+            Self::TypingBoost => "Typing speed reactive: cycles faster as you type.",
+            Self::ScreenReactive => "Ambilight sync matching average on-screen colors.",
+        }
+    }
+}
+
 pub struct KeyboardState {
     pub override_boot_effect: bool,
+    pub selected_effect: KeyboardEffectKind,
+    pub effect_running: bool,
     pub color: [u8; 3],
     pub sleep_timer_enabled: bool,
     pub sleep_hours: u8,
@@ -100,6 +171,7 @@ pub struct ChargerState {
 
 pub struct AppState {
     pub active_tab: ActiveTab,
+    pub current_accent_rgb: [f32; 3],
 
     // System tab (mock telemetry only — no hardware calls yet)
     pub power_mode: PowerMode,
@@ -133,6 +205,7 @@ impl Default for AppState {
     fn default() -> Self {
         Self {
             active_tab: ActiveTab::System,
+            current_accent_rgb: PowerMode::Quiet.accent_rgb(),
             power_mode: PowerMode::Quiet,
             fan_mode: FanMode::Automatic,
             custom_fan_duty: 55,
@@ -164,6 +237,8 @@ impl Default for AppState {
             },
             keyboard: KeyboardState {
                 override_boot_effect: false,
+                selected_effect: KeyboardEffectKind::Static,
+                effect_running: true,
                 color: [255, 59, 92], // Electric Crimson default matching HUD
                 sleep_timer_enabled: false,
                 sleep_hours: 0,
@@ -183,14 +258,90 @@ impl Default for AppState {
 }
 
 impl KeyboardState {
-    pub fn preview_color(&self) -> Color32 {
+    pub fn preview_color(&self, time_sec: f64) -> Color32 {
         if self.brightness == 0 {
             return Color32::from_rgb(42, 46, 54);
         }
         let scale = self.brightness as f32 / 4.0;
-        let r = (self.color[0] as f32 * scale) as u8;
-        let g = (self.color[1] as f32 * scale) as u8;
-        let b = (self.color[2] as f32 * scale) as u8;
+        let base = if !self.effect_running || self.selected_effect == KeyboardEffectKind::Static {
+            self.color
+        } else {
+            let t = time_sec as f32;
+            match self.selected_effect {
+                KeyboardEffectKind::Static => self.color,
+                KeyboardEffectKind::Breathe => {
+                    let phase = (t * 0.55) % 3.0;
+                    let pulse = ((phase.fract() * std::f32::consts::PI).sin()).max(0.08);
+                    match phase as u32 {
+                        0 => [(255.0 * pulse) as u8, 0, 0],
+                        1 => [0, (255.0 * pulse) as u8, 0],
+                        _ => [0, 0, (255.0 * pulse) as u8],
+                    }
+                }
+                KeyboardEffectKind::NewColourBreathe => {
+                    const PALETTE: [[u8; 3]; 7] = [
+                        [255, 220, 0],
+                        [255, 45, 45],
+                        [180, 60, 255],
+                        [40, 235, 110],
+                        [245, 247, 255],
+                        [45, 130, 255],
+                        [210, 120, 40],
+                    ];
+                    let phase = (t * 0.65) % (PALETTE.len() as f32);
+                    let pulse = ((phase.fract() * std::f32::consts::PI).sin()).max(0.1);
+                    let c = PALETTE[phase as usize];
+                    [
+                        (c[0] as f32 * pulse) as u8,
+                        (c[1] as f32 * pulse) as u8,
+                        (c[2] as f32 * pulse) as u8,
+                    ]
+                }
+                KeyboardEffectKind::ColourTransform => hsv_rgb((t * 0.14) % 1.0, 0.95, 1.0),
+                KeyboardEffectKind::Strobe => {
+                    let pulse = ((t * 5.0).sin() * 0.5 + 0.5).powf(2.5);
+                    let c = hsv_rgb((t * 0.35) % 1.0, 0.9, 1.0);
+                    [
+                        (c[0] as f32 * pulse) as u8,
+                        (c[1] as f32 * pulse) as u8,
+                        (c[2] as f32 * pulse) as u8,
+                    ]
+                }
+                KeyboardEffectKind::MusicAdaptive => {
+                    // Simulated beat envelope for UI preview
+                    let beat = ((t * 3.4).sin().abs() * 0.7 + (t * 7.1).cos().abs() * 0.3).clamp(0.15, 1.0);
+                    hsv_rgb((0.55 - beat * 0.45).rem_euclid(1.0), 0.95, beat)
+                }
+                KeyboardEffectKind::RgbZones => match ((t * 1.1) as u32) % 3 {
+                    0 => [255, 30, 30],
+                    1 => [30, 255, 70],
+                    _ => [40, 110, 255],
+                },
+                KeyboardEffectKind::TypingBoost => hsv_rgb((t * 0.45) % 1.0, 0.95, 1.0),
+                KeyboardEffectKind::ScreenReactive => hsv_rgb((0.52 + (t * 0.08).sin() * 0.14).rem_euclid(1.0), 0.65, 0.95),
+            }
+        };
+
+        let r = (base[0] as f32 * scale) as u8;
+        let g = (base[1] as f32 * scale) as u8;
+        let b = (base[2] as f32 * scale) as u8;
         Color32::from_rgb(r, g, b)
     }
+}
+
+fn hsv_rgb(h: f32, s: f32, v: f32) -> [u8; 3] {
+    let i = (h * 6.0).floor() as i32;
+    let f = h * 6.0 - i as f32;
+    let p = v * (1.0 - s);
+    let q = v * (1.0 - f * s);
+    let t = v * (1.0 - (1.0 - f) * s);
+    let (r, g, b) = match i.rem_euclid(6) {
+        0 => (v, t, p),
+        1 => (q, v, p),
+        2 => (p, v, t),
+        3 => (p, q, v),
+        4 => (t, p, v),
+        _ => (v, p, q),
+    };
+    [(r * 255.0) as u8, (g * 255.0) as u8, (b * 255.0) as u8]
 }

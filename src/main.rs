@@ -6,8 +6,8 @@ mod ui;
 use eframe::egui::{self, Color32, CornerRadius, Margin, Pos2, Rect, RichText, Stroke, Vec2};
 use state::{ActiveTab, AppState};
 use ui::{
-    paint_hud_grid, ACCENT, ACCENT_DIM, BG_PANEL, BG_PANEL_ALT, BG_VOID, BORDER_BRIGHT,
-    BORDER_DIM, TEXT_HI, TEXT_LOW, TEXT_MID,
+    paint_hud_grid, ThemeAccent, BG_PANEL, BG_PANEL_ALT, BG_VOID, BORDER_BRIGHT, BORDER_DIM,
+    TEXT_HI, TEXT_LOW, TEXT_MID,
 };
 
 struct PongoControlCenter {
@@ -16,29 +16,50 @@ struct PongoControlCenter {
 
 impl PongoControlCenter {
     fn new(cc: &eframe::CreationContext<'_>) -> Self {
-        configure_theme(&cc.egui_ctx);
-        Self {
-            state: AppState::default(),
-        }
+        let state = AppState::default();
+        let accent = ThemeAccent::from_rgb(state.current_accent_rgb);
+        apply_visuals(&cc.egui_ctx, accent);
+        Self { state }
     }
 }
 
-fn configure_theme(ctx: &egui::Context) {
+fn apply_visuals(ctx: &egui::Context, accent: ThemeAccent) {
     let mut visuals = egui::Visuals::dark();
     visuals.panel_fill = BG_VOID;
     visuals.window_fill = BG_VOID;
     visuals.extreme_bg_color = BG_PANEL_ALT;
-    visuals.selection.bg_fill = ACCENT_DIM;
-    visuals.selection.stroke = Stroke::new(1.0_f32, ACCENT);
+    visuals.selection.bg_fill = accent.dim;
+    visuals.selection.stroke = Stroke::new(1.0_f32, accent.main);
     visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, BORDER_DIM);
     visuals.widgets.inactive.bg_fill = BG_PANEL_ALT;
-    visuals.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, ACCENT);
+    visuals.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, accent.main);
     ctx.set_visuals(visuals);
 }
 
 impl eframe::App for PongoControlCenter {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        // Custom Borderless Top Cockpit Bar (replaces Windows title bar + sidebar)
+        // Smoothly animate accent color when PowerMode changes
+        let target = self.state.power_mode.accent_rgb();
+        let mut animating = false;
+        let dt = ctx.input(|i| i.stable_dt).clamp(0.008, 0.05);
+        let speed = (dt * 10.0).min(1.0);
+        for c in 0..3 {
+            let diff = target[c] - self.state.current_accent_rgb[c];
+            if diff.abs() > 0.6 {
+                self.state.current_accent_rgb[c] += diff * speed;
+                animating = true;
+            } else {
+                self.state.current_accent_rgb[c] = target[c];
+            }
+        }
+        if animating {
+            ctx.request_repaint();
+        }
+
+        let accent = ThemeAccent::from_rgb(self.state.current_accent_rgb);
+        apply_visuals(ctx, accent);
+
+        // Custom Borderless Top Cockpit Bar
         egui::TopBottomPanel::top("hud_topbar")
             .exact_height(56.0)
             .frame(
@@ -48,7 +69,6 @@ impl eframe::App for PongoControlCenter {
                     .inner_margin(Margin::symmetric(16, 8)),
             )
             .show(ctx, |ui| {
-                // Make empty header background draggable
                 let bar_rect = ui.max_rect();
                 let drag_resp = ui.interact(
                     bar_rect,
@@ -60,9 +80,10 @@ impl eframe::App for PongoControlCenter {
                 }
 
                 ui.horizontal_centered(|ui| {
-                    // Brand emblem
-                    let (badge_rect, _) = ui.allocate_exact_size(Vec2::new(6.0, 26.0), egui::Sense::hover());
-                    ui.painter().rect_filled(badge_rect, 2.0, ACCENT);
+                    // Brand vertical LED strip tinted with active profile accent
+                    let (badge_rect, _) =
+                        ui.allocate_exact_size(Vec2::new(6.0, 26.0), egui::Sense::hover());
+                    ui.painter().rect_filled(badge_rect, 2.0, accent.main);
                     ui.add_space(4.0);
 
                     ui.vertical(|ui| {
@@ -75,10 +96,13 @@ impl eframe::App for PongoControlCenter {
                                 .color(TEXT_HI),
                         );
                         ui.label(
-                            RichText::new("TACTICAL HARDWARE HUD")
-                                .monospace()
-                                .size(8.5)
-                                .color(TEXT_LOW),
+                            RichText::new(format!(
+                                "MODE // {}",
+                                self.state.power_mode.label().to_uppercase()
+                            ))
+                            .monospace()
+                            .size(8.5)
+                            .color(accent.main),
                         );
                     });
 
@@ -98,14 +122,14 @@ impl eframe::App for PongoControlCenter {
                         let p = ui.painter();
 
                         let fill = if sel {
-                            ACCENT_DIM
+                            accent.dim
                         } else if resp.hovered() {
                             BG_PANEL_ALT
                         } else {
                             Color32::TRANSPARENT
                         };
                         let stroke = if sel {
-                            Stroke::new(1.2_f32, ACCENT)
+                            Stroke::new(1.2_f32, accent.main)
                         } else if resp.hovered() {
                             Stroke::new(1.0_f32, BORDER_BRIGHT)
                         } else {
@@ -114,13 +138,12 @@ impl eframe::App for PongoControlCenter {
 
                         p.rect(rect, 4.0, fill, stroke, egui::StrokeKind::Inside);
 
-                        // Active bottom LED bar
                         if sel {
                             let led = Rect::from_min_max(
                                 Pos2::new(rect.min.x + 14.0, rect.max.y - 2.5),
                                 Pos2::new(rect.max.x - 14.0, rect.max.y),
                             );
-                            p.rect_filled(led, 1.0, ACCENT);
+                            p.rect_filled(led, 1.0, accent.main);
                         }
 
                         p.text(
@@ -128,7 +151,7 @@ impl eframe::App for PongoControlCenter {
                             egui::Align2::LEFT_CENTER,
                             num,
                             egui::FontId::monospace(10.5),
-                            if sel { ACCENT } else { TEXT_LOW },
+                            if sel { accent.main } else { TEXT_LOW },
                         );
                         p.text(
                             Pos2::new(rect.min.x + 34.0, rect.center().y),
@@ -144,17 +167,20 @@ impl eframe::App for PongoControlCenter {
                         ui.add_space(6.0);
                     }
 
-                    // Right side: Mock badge + custom vector window buttons (Close & Minimize)
+                    // Right side: Mock badge + custom vector window buttons
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        // Close button
                         let (c_rect, c_resp) =
                             ui.allocate_exact_size(Vec2::splat(30.0), egui::Sense::click());
                         let cp = ui.painter();
+                        let close_red = Color32::from_rgb(239, 68, 68);
                         cp.rect(
                             c_rect,
                             4.0,
-                            if c_resp.hovered() { ACCENT } else { BG_PANEL_ALT },
-                            Stroke::new(1.0_f32, if c_resp.hovered() { ACCENT } else { BORDER_DIM }),
+                            if c_resp.hovered() { close_red } else { BG_PANEL_ALT },
+                            Stroke::new(
+                                1.0_f32,
+                                if c_resp.hovered() { close_red } else { BORDER_DIM },
+                            ),
                             egui::StrokeKind::Inside,
                         );
                         let c_col = if c_resp.hovered() { TEXT_HI } else { TEXT_MID };
@@ -174,7 +200,6 @@ impl eframe::App for PongoControlCenter {
 
                         ui.add_space(6.0);
 
-                        // Minimize button
                         let (m_rect, m_resp) =
                             ui.allocate_exact_size(Vec2::splat(30.0), egui::Sense::click());
                         let mp = ui.painter();
@@ -196,10 +221,9 @@ impl eframe::App for PongoControlCenter {
 
                         ui.add_space(12.0);
 
-                        // Preview status pill
                         egui::Frame::new()
                             .fill(BG_PANEL_ALT)
-                            .stroke(Stroke::new(1.0_f32, BORDER_DIM))
+                            .stroke(Stroke::new(1.0_f32, accent.border))
                             .corner_radius(CornerRadius::same(4))
                             .inner_margin(Margin::symmetric(8, 4))
                             .show(ui, |ui| {
@@ -207,14 +231,14 @@ impl eframe::App for PongoControlCenter {
                                     RichText::new("PREVIEW // MOCK")
                                         .monospace()
                                         .size(10.0)
-                                        .color(ACCENT),
+                                        .color(accent.main),
                                 );
                             });
                     });
                 });
             });
 
-        // Main HUD Canvas with dot-grid background & outer subtle 1px border
+        // Main HUD Canvas
         egui::CentralPanel::default()
             .frame(
                 egui::Frame::new()
@@ -226,9 +250,9 @@ impl eframe::App for PongoControlCenter {
                 paint_hud_grid(ui.painter(), ui.max_rect());
 
                 egui::ScrollArea::vertical().show(ui, |ui| match self.state.active_tab {
-                    ActiveTab::System => ui::system::render(ui, &mut self.state),
-                    ActiveTab::KeyboardLed => ui::keyboard::render(ui, &mut self.state),
-                    ActiveTab::FlexiCharger => ui::charger::render(ui, &mut self.state),
+                    ActiveTab::System => ui::system::render(ui, &mut self.state, accent),
+                    ActiveTab::KeyboardLed => ui::keyboard::render(ui, &mut self.state, accent),
+                    ActiveTab::FlexiCharger => ui::charger::render(ui, &mut self.state, accent),
                 });
             });
     }
@@ -239,8 +263,8 @@ fn main() -> eframe::Result {
         viewport: egui::ViewportBuilder::default()
             .with_title("PONGO // 725 Control HUD")
             .with_decorations(false)
-            .with_inner_size([1040.0, 650.0])
-            .with_min_inner_size([920.0, 580.0]),
+            .with_inner_size([1040.0, 720.0])
+            .with_min_inner_size([920.0, 620.0]),
         ..Default::default()
     };
 

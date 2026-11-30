@@ -2,35 +2,34 @@ use eframe::egui::{self, Color32, FontId, Pos2, Rect, RichText, Stroke, Vec2};
 
 use crate::state::{AppState, ChargeMode};
 use crate::ui::{
-    hud_header, hud_panel, ACCENT, ACCENT_DIM, BG_PANEL_ALT, BORDER_BRIGHT, BORDER_DIM, EMERALD,
-    TEXT_HI, TEXT_LOW, TEXT_MID,
+    hud_header, hud_panel, ThemeAccent, BG_PANEL_ALT, BORDER_BRIGHT, BORDER_DIM, EMERALD, TEXT_HI,
+    TEXT_LOW, TEXT_MID,
 };
 
-pub fn render(ui: &mut egui::Ui, state: &mut AppState) {
+pub fn render(ui: &mut egui::Ui, state: &mut AppState, accent: ThemeAccent) {
     ui.columns(2, |cols| {
         // Left: Segmented Energy Core Battery HUD
-        hud_panel(&mut cols[0], true, |ui| {
+        hud_panel(&mut cols[0], accent, true, |ui| {
             let status = if state.charger.is_plugged_in {
                 "AC // ONLINE"
             } else {
                 "DC // BATTERY"
             };
-            hud_header(ui, "BAT //", "ENERGY CORE", Some(status));
+            hud_header(ui, accent, "BAT //", "ENERGY CORE", Some(status));
 
             ui.vertical_centered(|ui| {
                 ui.add_space(10.0);
 
-                let (outer, _) = ui.allocate_exact_size(Vec2::new(150.0, 260.0), egui::Sense::hover());
+                let (outer, _) =
+                    ui.allocate_exact_size(Vec2::new(150.0, 260.0), egui::Sense::hover());
                 let p = ui.painter();
 
-                // Top cap
                 let cap = Rect::from_min_size(
                     Pos2::new(outer.center().x - 28.0, outer.min.y),
                     Vec2::new(56.0, 12.0),
                 );
                 p.rect_filled(cap, 3.0, BORDER_BRIGHT);
 
-                // Core housing
                 let body = Rect::from_min_max(Pos2::new(outer.min.x, outer.min.y + 16.0), outer.max);
                 p.rect(
                     body,
@@ -40,17 +39,20 @@ pub fn render(ui: &mut egui::Ui, state: &mut AppState) {
                     egui::StrokeKind::Inside,
                 );
 
-                // 10 segmented energy cells inside battery
                 let inner = body.shrink(12.0);
                 let cells = 10usize;
                 let gap = 5.0_f32;
                 let cell_h = (inner.height() - gap * (cells as f32 - 1.0)) / cells as f32;
-                let lit_cells = ((state.charger.battery_percent as f32 / 100.0) * cells as f32).round() as usize;
+                let lit_cells =
+                    ((state.charger.battery_percent as f32 / 100.0) * cells as f32).round() as usize;
 
                 for i in 0..cells {
                     let from_bottom = cells - 1 - i;
                     let y = inner.min.y + i as f32 * (cell_h + gap);
-                    let crect = Rect::from_min_size(Pos2::new(inner.min.x, y), Vec2::new(inner.width(), cell_h));
+                    let crect = Rect::from_min_size(
+                        Pos2::new(inner.min.x, y),
+                        Vec2::new(inner.width(), cell_h),
+                    );
                     let col = if from_bottom < lit_cells {
                         Color32::from_rgba_unmultiplied(52, 211, 153, 190)
                     } else {
@@ -59,7 +61,7 @@ pub fn render(ui: &mut egui::Ui, state: &mut AppState) {
                     p.rect_filled(crect, 3.0, col);
                 }
 
-                // Target stop threshold laser line
+                // Target stop threshold laser line tinted with active profile accent
                 let stop_pct = match state.charger.mode {
                     ChargeMode::Maximum => 100,
                     ChargeMode::Recommended => 80,
@@ -67,15 +69,18 @@ pub fn render(ui: &mut egui::Ui, state: &mut AppState) {
                 };
                 let stop_y = inner.max.y - inner.height() * (stop_pct as f32 / 100.0);
                 p.line_segment(
-                    [Pos2::new(body.min.x - 10.0, stop_y), Pos2::new(body.max.x + 10.0, stop_y)],
-                    Stroke::new(2.0_f32, ACCENT),
+                    [
+                        Pos2::new(body.min.x - 10.0, stop_y),
+                        Pos2::new(body.max.x + 10.0, stop_y),
+                    ],
+                    Stroke::new(2.0_f32, accent.main),
                 );
                 p.text(
                     Pos2::new(body.max.x + 14.0, stop_y),
                     egui::Align2::LEFT_CENTER,
                     format!("CAP {stop_pct}%"),
                     FontId::monospace(10.0),
-                    ACCENT,
+                    accent.main,
                 );
 
                 ui.add_space(16.0);
@@ -94,17 +99,18 @@ pub fn render(ui: &mut egui::Ui, state: &mut AppState) {
                         state.charger.custom_start, state.charger.custom_stop
                     ),
                 };
-                ui.label(RichText::new(summary).monospace().size(10.5).color(ACCENT));
+                ui.label(RichText::new(summary).monospace().size(10.5).color(accent.main));
                 ui.add_space(10.0);
             });
         });
 
         // Right: Charge Policy Switchboard
-        hud_panel(&mut cols[1], false, |ui| {
-            hud_header(ui, "POL //", "FLEXICHARGER POLICY", Some("3 PROFILES"));
+        hud_panel(&mut cols[1], accent, false, |ui| {
+            hud_header(ui, accent, "POL //", "FLEXICHARGER POLICY", Some("3 PROFILES"));
 
             charge_card(
                 ui,
+                accent,
                 state.charger.mode == ChargeMode::Maximum,
                 "01",
                 "MAXIMUM CHARGE",
@@ -116,6 +122,7 @@ pub fn render(ui: &mut egui::Ui, state: &mut AppState) {
 
             charge_card(
                 ui,
+                accent,
                 state.charger.mode == ChargeMode::Recommended,
                 "02",
                 "RECOMMENDED (70% - 80%)",
@@ -127,6 +134,7 @@ pub fn render(ui: &mut egui::Ui, state: &mut AppState) {
 
             charge_card(
                 ui,
+                accent,
                 state.charger.mode == ChargeMode::Custom,
                 "03",
                 "CUSTOM THRESHOLD",
@@ -177,6 +185,7 @@ pub fn render(ui: &mut egui::Ui, state: &mut AppState) {
 
 fn charge_card(
     ui: &mut egui::Ui,
+    accent: ThemeAccent,
     selected: bool,
     idx: &str,
     title: &str,
@@ -188,14 +197,14 @@ fn charge_card(
     let p = ui.painter();
 
     let fill = if selected {
-        ACCENT_DIM
+        accent.dim
     } else if resp.hovered() {
         Color32::from_rgb(28, 32, 43)
     } else {
         BG_PANEL_ALT
     };
     let stroke = if selected {
-        Stroke::new(1.4_f32, ACCENT)
+        Stroke::new(1.4_f32, accent.main)
     } else if resp.hovered() {
         Stroke::new(1.0_f32, BORDER_BRIGHT)
     } else {
@@ -204,12 +213,11 @@ fn charge_card(
 
     p.rect(rect, 6.0, fill, stroke, egui::StrokeKind::Inside);
 
-    // Left vertical indicator bar
     let bar = Rect::from_min_size(
         Pos2::new(rect.min.x + 6.0, rect.min.y + 12.0),
         Vec2::new(4.0, rect.height() - 24.0),
     );
-    p.rect_filled(bar, 2.0, if selected { ACCENT } else { BORDER_DIM });
+    p.rect_filled(bar, 2.0, if selected { accent.main } else { BORDER_DIM });
 
     p.text(
         Pos2::new(rect.min.x + 20.0, rect.min.y + 22.0),
