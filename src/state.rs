@@ -106,20 +106,6 @@ impl KeyboardEffectKind {
         Self::ScreenReactive,
     ];
 
-    pub fn code(self) -> &'static str {
-        match self {
-            Self::Static => "00",
-            Self::Breathe => "01",
-            Self::NewColourBreathe => "02",
-            Self::ColourTransform => "03",
-            Self::Strobe => "04",
-            Self::MusicAdaptive => "05",
-            Self::RgbZones => "06",
-            Self::TypingBoost => "07",
-            Self::ScreenReactive => "08",
-        }
-    }
-
     pub fn label(self) -> &'static str {
         match self {
             Self::Static => "Static Color",

@@ -285,28 +285,28 @@ pub fn render(ui: &mut egui::Ui, state: &mut AppState, accent: ThemeAccent) {
             });
         });
 
-        // Right Column: 9 Tactical Hardware Toggle Switches
+        // Right Column: 9 Tactical Hardware Toggle Switches with SVG icons
         hud_panel(&mut cols[1], accent, false, |ui| {
             hud_header(ui, accent, "IO //", "HARDWARE SWITCHES", Some("9 CHANNELS"));
 
-            let switches: [(&str, &str, &mut bool); 9] = [
-                ("WIN", "Win Lock", &mut state.prefs.win_key_lock),
-                ("SWP", "Swap Win-Fn", &mut state.prefs.swap_win_fn),
-                ("FN", "Fn Lock", &mut state.prefs.fn_key_lock),
-                ("PAD", "Touch Pad", &mut state.prefs.touchpad),
-                ("CAM", "Camera", &mut state.prefs.camera),
-                ("AIR", "Airplane", &mut state.prefs.airplane),
-                ("CAP", "Caps Lock", &mut state.prefs.caps_lock),
-                ("NUM", "Num Lock", &mut state.prefs.num_lock),
-                ("SCR", "Scr Lock", &mut state.prefs.scr_lock),
+            let switches: [(egui::ImageSource<'static>, &str, &mut bool); 9] = [
+                (egui::include_image!("../../assets/beranda/win_lock.svg"), "Win Lock", &mut state.prefs.win_key_lock),
+                (egui::include_image!("../../assets/beranda/swap_win_fn.svg"), "Swap Win-Fn", &mut state.prefs.swap_win_fn),
+                (egui::include_image!("../../assets/beranda/fn_lock.svg"), "Fn Lock", &mut state.prefs.fn_key_lock),
+                (egui::include_image!("../../assets/beranda/touchpad.svg"), "Touch Pad", &mut state.prefs.touchpad),
+                (egui::include_image!("../../assets/beranda/camera.svg"), "Camera", &mut state.prefs.camera),
+                (egui::include_image!("../../assets/beranda/airplane.svg"), "Airplane", &mut state.prefs.airplane),
+                (egui::include_image!("../../assets/beranda/caps_lock.svg"), "Caps Lock", &mut state.prefs.caps_lock),
+                (egui::include_image!("../../assets/beranda/num_lock.svg"), "Num Lock", &mut state.prefs.num_lock),
+                (egui::include_image!("../../assets/beranda/scr_lock.svg"), "Scr Lock", &mut state.prefs.scr_lock),
             ];
 
             let mut iter = switches.into_iter();
             for row in 0..3 {
                 ui.columns(3, |rcols| {
                     for col in rcols.iter_mut() {
-                        if let Some((code, name, flag)) = iter.next() {
-                            tactical_switch(col, accent, code, name, flag);
+                        if let Some((icon, name, flag)) = iter.next() {
+                            tactical_switch(col, accent, icon, name, flag);
                         }
                     }
                 });
@@ -321,12 +321,12 @@ pub fn render(ui: &mut egui::Ui, state: &mut AppState, accent: ThemeAccent) {
 fn tactical_switch(
     ui: &mut egui::Ui,
     accent: ThemeAccent,
-    code: &str,
+    icon: egui::ImageSource<'static>,
     label: &str,
     active: &mut bool,
 ) {
     let w = ui.available_width();
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 72.0), egui::Sense::click());
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 74.0), egui::Sense::click());
     let p = ui.painter();
 
     let is_on = *active;
@@ -350,16 +350,17 @@ fn tactical_switch(
     let dot_pos = Pos2::new(rect.max.x - 12.0, rect.min.y + 12.0);
     p.circle_filled(dot_pos, 3.5, if is_on { accent.main } else { BORDER_DIM });
 
-    p.text(
-        Pos2::new(rect.min.x + 10.0, rect.min.y + 14.0),
-        egui::Align2::LEFT_CENTER,
-        code,
-        FontId::monospace(14.0),
-        if is_on { accent.main } else { TEXT_LOW },
+    // Tinted SVG icon (top-left)
+    let icon_rect = Rect::from_min_size(
+        Pos2::new(rect.min.x + 11.0, rect.min.y + 10.0),
+        Vec2::splat(24.0),
     );
+    let icon_col = if is_on { accent.main } else { TEXT_MID };
+    egui::Image::new(icon).tint(icon_col).paint_at(ui, icon_rect);
 
-    p.text(
-        Pos2::new(rect.min.x + 10.0, rect.max.y - 16.0),
+    // Label (bottom-left)
+    ui.painter().text(
+        Pos2::new(rect.min.x + 11.0, rect.max.y - 15.0),
         egui::Align2::LEFT_CENTER,
         label,
         FontId::proportional(11.5),

@@ -205,21 +205,24 @@ pub fn render(ui: &mut egui::Ui, state: &mut AppState, accent: ThemeAccent) {
                         };
                         p.rect(r, 4.0, fill, stroke, egui::StrokeKind::Inside);
 
-                        p.text(
-                            Pos2::new(r.min.x + 10.0, r.center().y),
-                            egui::Align2::LEFT_CENTER,
-                            kind.code(),
-                            FontId::monospace(10.0),
-                            if sel { accent.main } else { TEXT_LOW },
+                        // Tinted SVG icon on the left
+                        let icon_rect = Rect::from_min_size(
+                            Pos2::new(r.min.x + 10.0, r.center().y - 9.0),
+                            Vec2::splat(18.0),
                         );
-                        p.text(
-                            Pos2::new(r.min.x + 30.0, r.center().y),
+                        let icon_col = if sel { accent.main } else { TEXT_MID };
+                        egui::Image::new(effect_icon(kind))
+                            .tint(icon_col)
+                            .paint_at(col, icon_rect);
+
+                        col.painter().text(
+                            Pos2::new(r.min.x + 36.0, r.center().y),
                             egui::Align2::LEFT_CENTER,
                             kind.label(),
                             FontId::proportional(12.0),
                             if sel { TEXT_HI } else { TEXT_MID },
                         );
-                        p.circle_filled(
+                        col.painter().circle_filled(
                             Pos2::new(r.max.x - 10.0, r.center().y),
                             3.0,
                             if sel { accent.main } else { BORDER_DIM },
@@ -565,6 +568,30 @@ fn draw_keycap(
                 let pr = Rect::from_min_size(Pos2::new(c.x + dx, c.y + dy), Vec2::splat(sz));
                 p.rect_filled(pr, 0.5, legend_col);
             }
+        }
+    }
+}
+
+fn effect_icon(kind: KeyboardEffectKind) -> egui::ImageSource<'static> {
+    match kind {
+        KeyboardEffectKind::Static => egui::include_image!("../../assets/keyboard/static_color.svg"),
+        KeyboardEffectKind::Breathe => egui::include_image!("../../assets/keyboard/breathe.svg"),
+        KeyboardEffectKind::NewColourBreathe => {
+            egui::include_image!("../../assets/keyboard/new_colour_breathe.svg")
+        }
+        KeyboardEffectKind::ColourTransform => {
+            egui::include_image!("../../assets/keyboard/colour_transform.svg")
+        }
+        KeyboardEffectKind::Strobe => egui::include_image!("../../assets/keyboard/strobe.svg"),
+        KeyboardEffectKind::MusicAdaptive => {
+            egui::include_image!("../../assets/keyboard/music_adaptive.svg")
+        }
+        KeyboardEffectKind::RgbZones => egui::include_image!("../../assets/keyboard/rgb_zones.svg"),
+        KeyboardEffectKind::TypingBoost => {
+            egui::include_image!("../../assets/keyboard/typing_boost.svg")
+        }
+        KeyboardEffectKind::ScreenReactive => {
+            egui::include_image!("../../assets/keyboard/screen_reactive.svg")
         }
     }
 }

@@ -6,3 +6,4 @@ description = "Lightweight Rust Control Center UI for Axioo Pongo 725 (Clevo)"
 
 [dependencies]
 eframe = "0.31"
+egui_extras = { version = "0.31", features = ["svg"] }

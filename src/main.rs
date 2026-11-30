@@ -16,6 +16,7 @@ struct PongoControlCenter {
 
 impl PongoControlCenter {
     fn new(cc: &eframe::CreationContext<'_>) -> Self {
+        egui_extras::install_image_loaders(&cc.egui_ctx);
         let state = AppState::default();
         let accent = ThemeAccent::from_rgb(state.current_accent_rgb);
         apply_visuals(&cc.egui_ctx, accent);
