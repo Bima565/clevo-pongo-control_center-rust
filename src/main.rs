@@ -1,0 +1,252 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod state;
+mod ui;
+
+use eframe::egui::{self, Color32, CornerRadius, Margin, Pos2, Rect, RichText, Stroke, Vec2};
+use state::{ActiveTab, AppState};
+use ui::{
+    paint_hud_grid, ACCENT, ACCENT_DIM, BG_PANEL, BG_PANEL_ALT, BG_VOID, BORDER_BRIGHT,
+    BORDER_DIM, TEXT_HI, TEXT_LOW, TEXT_MID,
+};
+
+struct PongoControlCenter {
+    state: AppState,
+}
+
+impl PongoControlCenter {
+    fn new(cc: &eframe::CreationContext<'_>) -> Self {
+        configure_theme(&cc.egui_ctx);
+        Self {
+            state: AppState::default(),
+        }
+    }
+}
+
+fn configure_theme(ctx: &egui::Context) {
+    let mut visuals = egui::Visuals::dark();
+    visuals.panel_fill = BG_VOID;
+    visuals.window_fill = BG_VOID;
+    visuals.extreme_bg_color = BG_PANEL_ALT;
+    visuals.selection.bg_fill = ACCENT_DIM;
+    visuals.selection.stroke = Stroke::new(1.0_f32, ACCENT);
+    visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, BORDER_DIM);
+    visuals.widgets.inactive.bg_fill = BG_PANEL_ALT;
+    visuals.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, ACCENT);
+    ctx.set_visuals(visuals);
+}
+
+impl eframe::App for PongoControlCenter {
+    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        // Custom Borderless Top Cockpit Bar (replaces Windows title bar + sidebar)
+        egui::TopBottomPanel::top("hud_topbar")
+            .exact_height(56.0)
+            .frame(
+                egui::Frame::new()
+                    .fill(BG_PANEL)
+                    .stroke(Stroke::new(1.0_f32, BORDER_DIM))
+                    .inner_margin(Margin::symmetric(16, 8)),
+            )
+            .show(ctx, |ui| {
+                // Make empty header background draggable
+                let bar_rect = ui.max_rect();
+                let drag_resp = ui.interact(
+                    bar_rect,
+                    ui.id().with("titlebar_drag"),
+                    egui::Sense::drag(),
+                );
+                if drag_resp.drag_started() {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
+                }
+
+                ui.horizontal_centered(|ui| {
+                    // Brand emblem
+                    let (badge_rect, _) = ui.allocate_exact_size(Vec2::new(6.0, 26.0), egui::Sense::hover());
+                    ui.painter().rect_filled(badge_rect, 2.0, ACCENT);
+                    ui.add_space(4.0);
+
+                    ui.vertical(|ui| {
+                        ui.add_space(4.0);
+                        ui.label(
+                            RichText::new("PONGO // 725")
+                                .monospace()
+                                .size(14.5)
+                                .strong()
+                                .color(TEXT_HI),
+                        );
+                        ui.label(
+                            RichText::new("TACTICAL HARDWARE HUD")
+                                .monospace()
+                                .size(8.5)
+                                .color(TEXT_LOW),
+                        );
+                    });
+
+                    ui.add_space(28.0);
+
+                    // Integrated Cockpit Tab Switcher
+                    let tabs = [
+                        (ActiveTab::System, "01", "SYSTEM"),
+                        (ActiveTab::KeyboardLed, "02", "RGB DECK"),
+                        (ActiveTab::FlexiCharger, "03", "CHARGER"),
+                    ];
+
+                    for (tab, num, label) in tabs {
+                        let sel = self.state.active_tab == tab;
+                        let (rect, resp) =
+                            ui.allocate_exact_size(Vec2::new(124.0, 34.0), egui::Sense::click());
+                        let p = ui.painter();
+
+                        let fill = if sel {
+                            ACCENT_DIM
+                        } else if resp.hovered() {
+                            BG_PANEL_ALT
+                        } else {
+                            Color32::TRANSPARENT
+                        };
+                        let stroke = if sel {
+                            Stroke::new(1.2_f32, ACCENT)
+                        } else if resp.hovered() {
+                            Stroke::new(1.0_f32, BORDER_BRIGHT)
+                        } else {
+                            Stroke::new(1.0_f32, BORDER_DIM)
+                        };
+
+                        p.rect(rect, 4.0, fill, stroke, egui::StrokeKind::Inside);
+
+                        // Active bottom LED bar
+                        if sel {
+                            let led = Rect::from_min_max(
+                                Pos2::new(rect.min.x + 14.0, rect.max.y - 2.5),
+                                Pos2::new(rect.max.x - 14.0, rect.max.y),
+                            );
+                            p.rect_filled(led, 1.0, ACCENT);
+                        }
+
+                        p.text(
+                            Pos2::new(rect.min.x + 12.0, rect.center().y),
+                            egui::Align2::LEFT_CENTER,
+                            num,
+                            egui::FontId::monospace(10.5),
+                            if sel { ACCENT } else { TEXT_LOW },
+                        );
+                        p.text(
+                            Pos2::new(rect.min.x + 34.0, rect.center().y),
+                            egui::Align2::LEFT_CENTER,
+                            label,
+                            egui::FontId::monospace(11.5),
+                            if sel { TEXT_HI } else { TEXT_MID },
+                        );
+
+                        if resp.clicked() {
+                            self.state.active_tab = tab;
+                        }
+                        ui.add_space(6.0);
+                    }
+
+                    // Right side: Mock badge + custom vector window buttons (Close & Minimize)
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        // Close button
+                        let (c_rect, c_resp) =
+                            ui.allocate_exact_size(Vec2::splat(30.0), egui::Sense::click());
+                        let cp = ui.painter();
+                        cp.rect(
+                            c_rect,
+                            4.0,
+                            if c_resp.hovered() { ACCENT } else { BG_PANEL_ALT },
+                            Stroke::new(1.0_f32, if c_resp.hovered() { ACCENT } else { BORDER_DIM }),
+                            egui::StrokeKind::Inside,
+                        );
+                        let c_col = if c_resp.hovered() { TEXT_HI } else { TEXT_MID };
+                        let s = 5.0_f32;
+                        let cc = c_rect.center();
+                        cp.line_segment(
+                            [Pos2::new(cc.x - s, cc.y - s), Pos2::new(cc.x + s, cc.y + s)],
+                            Stroke::new(1.5_f32, c_col),
+                        );
+                        cp.line_segment(
+                            [Pos2::new(cc.x + s, cc.y - s), Pos2::new(cc.x - s, cc.y + s)],
+                            Stroke::new(1.5_f32, c_col),
+                        );
+                        if c_resp.clicked() {
+                            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                        }
+
+                        ui.add_space(6.0);
+
+                        // Minimize button
+                        let (m_rect, m_resp) =
+                            ui.allocate_exact_size(Vec2::splat(30.0), egui::Sense::click());
+                        let mp = ui.painter();
+                        mp.rect(
+                            m_rect,
+                            4.0,
+                            if m_resp.hovered() { BORDER_DIM } else { BG_PANEL_ALT },
+                            Stroke::new(1.0_f32, BORDER_DIM),
+                            egui::StrokeKind::Inside,
+                        );
+                        let mc = m_rect.center();
+                        mp.line_segment(
+                            [Pos2::new(mc.x - 5.5, mc.y + 1.0), Pos2::new(mc.x + 5.5, mc.y + 1.0)],
+                            Stroke::new(1.6_f32, TEXT_MID),
+                        );
+                        if m_resp.clicked() {
+                            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+                        }
+
+                        ui.add_space(12.0);
+
+                        // Preview status pill
+                        egui::Frame::new()
+                            .fill(BG_PANEL_ALT)
+                            .stroke(Stroke::new(1.0_f32, BORDER_DIM))
+                            .corner_radius(CornerRadius::same(4))
+                            .inner_margin(Margin::symmetric(8, 4))
+                            .show(ui, |ui| {
+                                ui.label(
+                                    RichText::new("PREVIEW // MOCK")
+                                        .monospace()
+                                        .size(10.0)
+                                        .color(ACCENT),
+                                );
+                            });
+                    });
+                });
+            });
+
+        // Main HUD Canvas with dot-grid background & outer subtle 1px border
+        egui::CentralPanel::default()
+            .frame(
+                egui::Frame::new()
+                    .fill(BG_VOID)
+                    .stroke(Stroke::new(1.0_f32, BORDER_DIM))
+                    .inner_margin(Margin::same(16)),
+            )
+            .show(ctx, |ui| {
+                paint_hud_grid(ui.painter(), ui.max_rect());
+
+                egui::ScrollArea::vertical().show(ui, |ui| match self.state.active_tab {
+                    ActiveTab::System => ui::system::render(ui, &mut self.state),
+                    ActiveTab::KeyboardLed => ui::keyboard::render(ui, &mut self.state),
+                    ActiveTab::FlexiCharger => ui::charger::render(ui, &mut self.state),
+                });
+            });
+    }
+}
+
+fn main() -> eframe::Result {
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_title("PONGO // 725 Control HUD")
+            .with_decorations(false)
+            .with_inner_size([1040.0, 650.0])
+            .with_min_inner_size([920.0, 580.0]),
+        ..Default::default()
+    };
+
+    eframe::run_native(
+        "PONGO // 725 Control HUD",
+        options,
+        Box::new(|cc| Ok(Box::new(PongoControlCenter::new(cc)))),
+    )
+}
