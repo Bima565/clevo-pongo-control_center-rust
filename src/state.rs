@@ -155,6 +155,12 @@ pub struct ChargerState {
     pub custom_stop: u8,
 }
 
+pub struct StorageDrive {
+    pub letter: &'static str,
+    pub used_pct: u32,
+    pub total_gb: u32,
+}
+
 pub struct AppState {
     pub active_tab: ActiveTab,
     pub current_accent_rgb: [f32; 3],
@@ -175,8 +181,7 @@ pub struct AppState {
     pub gpu_fan_pct: u32,
     pub mem_usage_pct: u32,
     pub mem_total_gb: u32,
-    pub storage_usage_pct: u32,
-    pub storage_total_gb: u32,
+    pub drives: [StorageDrive; 3],
     pub blue_light_filter: u8,
     pub prefs: PreferencesState,
 
@@ -207,8 +212,11 @@ impl Default for AppState {
             gpu_fan_pct: 32,
             mem_usage_pct: 71,
             mem_total_gb: 16,
-            storage_usage_pct: 84,
-            storage_total_gb: 94,
+            drives: [
+                StorageDrive { letter: "C:", used_pct: 85, total_gb: 94 },
+                StorageDrive { letter: "D:", used_pct: 79, total_gb: 382 },
+                StorageDrive { letter: "E:", used_pct: 69, total_gb: 477 },
+            ],
             blue_light_filter: 0,
             prefs: PreferencesState {
                 win_key_lock: false,

@@ -246,13 +246,20 @@ pub fn render(ui: &mut egui::Ui, state: &mut AppState, accent: ThemeAccent) {
 
             ui.add_space(10.0);
 
-            // Memory & Storage + Blue Light
+            // Memory & Storage (C/D/E) + Blue Light
             hud_panel(ui, accent, false, |ui| {
-                hud_header(ui, accent, "SYS //", "RESOURCES & DISPLAY", None);
+                let total_storage_gb: u32 = state.drives.iter().map(|d| d.total_gb).sum();
+                hud_header(
+                    ui,
+                    accent,
+                    "SYS //",
+                    "RESOURCES & DISPLAY",
+                    Some(&format!("DISK {}GB", total_storage_gb)),
+                );
                 ui.horizontal(|ui| {
                     arc_gauge(
                         ui,
-                        96.0,
+                        92.0,
                         state.mem_usage_pct as f32 / 100.0,
                         &format!("{}%", state.mem_usage_pct),
                         &format!("{}GB", state.mem_total_gb),
@@ -260,22 +267,44 @@ pub fn render(ui: &mut egui::Ui, state: &mut AppState, accent: ThemeAccent) {
                         CYBER_ICE,
                     );
                     ui.add_space(10.0);
-                    arc_gauge(
-                        ui,
-                        96.0,
-                        state.storage_usage_pct as f32 / 100.0,
-                        &format!("{}%", state.storage_usage_pct),
-                        &format!("{}GB", state.storage_total_gb),
-                        "STORAGE",
-                        AMBER,
-                    );
-                    ui.add_space(14.0);
+
+                    // Multi-drive Storage block (C:, D:, E:)
+                    ui.allocate_ui(Vec2::new(192.0, 96.0), |ui| {
+                        ui.vertical(|ui| {
+                            ui.label(
+                                RichText::new("STORAGE (C / D / E)")
+                                    .monospace()
+                                    .size(10.0)
+                                    .color(TEXT_MID),
+                            );
+                            ui.add_space(5.0);
+                            for (idx, drive) in state.drives.iter().enumerate() {
+                                let bar_col = if drive.used_pct >= 85 {
+                                    accent.main
+                                } else {
+                                    AMBER
+                                };
+                                drive_mini_bar(
+                                    ui,
+                                    drive.letter,
+                                    drive.used_pct,
+                                    drive.total_gb,
+                                    bar_col,
+                                );
+                                if idx + 1 < state.drives.len() {
+                                    ui.add_space(5.0);
+                                }
+                            }
+                        });
+                    });
+
+                    ui.add_space(12.0);
                     ui.vertical(|ui| {
-                        ui.add_space(8.0);
+                        ui.add_space(4.0);
                         ui.label(
-                            RichText::new("BLUE LIGHT FILTER")
+                            RichText::new("BLUE LIGHT")
                                 .monospace()
-                                .size(10.5)
+                                .size(10.0)
                                 .color(TEXT_MID),
                         );
                         ui.label(
@@ -326,6 +355,42 @@ pub fn render(ui: &mut egui::Ui, state: &mut AppState, accent: ThemeAccent) {
             }
         });
     });
+}
+
+fn drive_mini_bar(
+    ui: &mut egui::Ui,
+    letter: &str,
+    used_pct: u32,
+    total_gb: u32,
+    fill_col: Color32,
+) {
+    ui.horizontal(|ui| {
+        ui.label(
+            RichText::new(letter)
+                .monospace()
+                .size(10.5)
+                .strong()
+                .color(TEXT_HI),
+        );
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.label(
+                RichText::new(format!("{}% · {}GB", used_pct, total_gb))
+                    .monospace()
+                    .size(10.0)
+                    .color(TEXT_MID),
+            );
+        });
+    });
+    ui.add_space(2.0);
+    let w = ui.available_width();
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(w, 5.0), egui::Sense::hover());
+    let p = ui.painter();
+    p.rect_filled(rect, 2.0, BG_PANEL_ALT);
+    let mut fill_rect = rect;
+    fill_rect.max.x = rect.min.x + w * (used_pct as f32 / 100.0).clamp(0.0, 1.0);
+    if fill_rect.width() > 1.0 {
+        p.rect_filled(fill_rect, 2.0, fill_col);
+    }
 }
 
 fn power_mode_icon(mode: PowerMode) -> egui::ImageSource<'static> {
