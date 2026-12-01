@@ -17,10 +17,12 @@ pub fn render(ui: &mut egui::Ui, state: &mut AppState, accent: ThemeAccent) {
         // Left: Segmented Energy Core Battery HUD
         hud_panel(&mut cols[0], accent, true, |ui| {
             let status = if state.charger.is_plugged_in {
-                if state.charger.battery_percent >= stop_pct {
-                    "AC // CAPPED"
-                } else if state.charger.battery_percent < start_pct {
+                if state.charger.is_charging {
                     "AC // CHARGING"
+                } else if state.charger.battery_percent >= 100 {
+                    "AC // FULL"
+                } else if state.charger.battery_percent >= stop_pct {
+                    "AC // CAPPED"
                 } else {
                     "AC // STANDBY"
                 }
@@ -216,14 +218,17 @@ pub fn render(ui: &mut egui::Ui, state: &mut AppState, accent: ThemeAccent) {
                 });
 
                 ui.add_space(6.0);
-                // Preview-only mock slider so user can test battery level visually
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("MOCK NOW").monospace().size(9.5).color(TEXT_LOW));
-                    ui.add(
-                        egui::Slider::new(&mut state.charger.battery_percent, 0..=100)
-                            .suffix("%"),
-                    );
-                });
+                let telemetry_txt = if state.system_monitor_connected {
+                    "BATTERY TELEMETRY // LIVE"
+                } else {
+                    "BATTERY TELEMETRY // CONNECTING"
+                };
+                ui.label(
+                    RichText::new(telemetry_txt)
+                        .monospace()
+                        .size(9.5)
+                        .color(if state.system_monitor_connected { EMERALD } else { TEXT_LOW }),
+                );
             });
         });
 

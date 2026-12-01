@@ -24,7 +24,7 @@ pub fn render(ui: &mut egui::Ui, state: &mut AppState, accent: ThemeAccent) {
     state.fan_icon_phase =
         (state.fan_icon_phase + dt * fan_rpm / 6000.0 * TAU * 5.0).rem_euclid(TAU);
     let airflow_phase = state.airflow_phase;
-    let gpu_is_active = state.power_mode != PowerMode::PowerSaving;
+    let gpu_is_active = state.gpu_active && state.power_mode != PowerMode::PowerSaving;
     let gpu_clock = if gpu_is_active {
         state.gpu_clock_mhz.to_string()
     } else {

@@ -5,16 +5,17 @@ mod state;
 mod ui;
 
 use eframe::egui::{self, Color32, CornerRadius, Margin, Pos2, Rect, RichText, Stroke, Vec2};
-use hardware::{FanMonitor, FanReadings};
-use state::{ActiveTab, AppState};
+use hardware::{FanMonitor, FanReadings, SystemMonitor, SystemReadings};
+use state::{ActiveTab, AppState, StorageDrive};
 use ui::{
     paint_hud_grid, ThemeAccent, BG_PANEL, BG_PANEL_ALT, BG_VOID, BORDER_BRIGHT, BORDER_DIM,
-    TEXT_HI, TEXT_LOW, TEXT_MID,
+    EMERALD, TEXT_HI, TEXT_LOW, TEXT_MID,
 };
 
 struct PongoControlCenter {
     state: AppState,
     fan_monitor: FanMonitor,
+    system_monitor: SystemMonitor,
 }
 
 impl PongoControlCenter {
@@ -27,6 +28,7 @@ impl PongoControlCenter {
         Self {
             state,
             fan_monitor: FanMonitor::start(),
+            system_monitor: SystemMonitor::start(),
         }
     }
 }
@@ -91,6 +93,10 @@ impl eframe::App for PongoControlCenter {
                     self.state.fan_monitor_error = Some(error);
                 }
             }
+        }
+
+        if let Some(sys) = self.system_monitor.try_latest() {
+            apply_system_readings(&mut self.state, sys);
         }
 
         // Smoothly animate accent color when PowerMode changes
@@ -288,6 +294,14 @@ impl eframe::App for PongoControlCenter {
 
                         ui.add_space(12.0);
 
+                        let (badge_text, badge_color) =
+                            if self.state.fan_monitor_connected && self.state.system_monitor_connected {
+                                ("MONITOR // LIVE", EMERALD)
+                            } else if self.state.system_monitor_connected {
+                                ("MONITOR // PARTIAL", accent.main)
+                            } else {
+                                ("MONITOR // INIT", TEXT_MID)
+                            };
                         egui::Frame::new()
                             .fill(BG_PANEL_ALT)
                             .stroke(Stroke::new(1.0_f32, accent.border))
@@ -295,10 +309,10 @@ impl eframe::App for PongoControlCenter {
                             .inner_margin(Margin::symmetric(8, 4))
                             .show(ui, |ui| {
                                 ui.label(
-                                    RichText::new("PREVIEW // MOCK")
+                                    RichText::new(badge_text)
                                         .monospace()
                                         .size(10.0)
-                                        .color(accent.main),
+                                        .color(badge_color),
                                 );
                             });
                     });
@@ -330,8 +344,77 @@ fn apply_fan_readings(state: &mut AppState, readings: FanReadings) {
     state.cpu_fan_pct = Some(readings.cpu_duty_pct);
     state.gpu_fan_rpm = readings.gpu_rpm;
     state.gpu_fan_pct = Some(readings.gpu_duty_pct);
+    if let Some(temp) = readings.cpu_temp_c {
+        state.cpu_temp_c = temp;
+    }
+    if let Some(temp) = readings.gpu_temp_c {
+        state.gpu_temp_c = temp;
+    }
+    if let Some(kb) = readings.keyboard {
+        let color_changed_externally = state.keyboard.hw_color != Some(kb.color);
+        let bright_changed_externally = state.keyboard.hw_brightness != Some(kb.brightness);
+        state.keyboard.hw_color = Some(kb.color);
+        state.keyboard.hw_brightness = Some(kb.brightness);
+
+        if !state.keyboard.hw_synced || color_changed_externally {
+            state.keyboard.color = kb.color;
+        }
+        if !state.keyboard.hw_synced || bright_changed_externally {
+            state.keyboard.brightness = kb.brightness;
+        }
+        if !state.keyboard.hw_synced {
+            state.keyboard.sleep_timer_enabled = kb.sleep_enabled;
+            state.keyboard.sleep_hours = kb.sleep_hours;
+            state.keyboard.sleep_minutes = kb.sleep_minutes;
+            state.keyboard.sleep_seconds = kb.sleep_seconds;
+            state.keyboard.hw_synced = true;
+        }
+    }
     state.fan_monitor_connected = true;
     state.fan_monitor_error = None;
+}
+
+fn apply_system_readings(state: &mut AppState, sys: SystemReadings) {
+    state.system_monitor_connected = true;
+    if let Some(mhz) = sys.cpu_clock_mhz {
+        state.cpu_clock_mhz = mhz;
+    }
+    if let Some(pct) = sys.cpu_usage_pct {
+        state.cpu_usage_pct = pct;
+    }
+    state.gpu_active = sys.gpu_active;
+    if let Some(mhz) = sys.gpu_clock_mhz {
+        state.gpu_clock_mhz = mhz;
+    }
+    if let Some(temp) = sys.gpu_temp_c {
+        state.gpu_temp_c = temp;
+    }
+    if let Some(pct) = sys.gpu_usage_pct {
+        state.gpu_usage_pct = pct;
+    } else if !sys.gpu_active {
+        state.gpu_usage_pct = 0;
+    }
+    state.mem_usage_pct = sys.mem_usage_pct;
+    state.mem_total_gb = sys.mem_total_gb;
+    if !sys.drives.is_empty() {
+        state.drives = sys
+            .drives
+            .into_iter()
+            .map(|d| StorageDrive {
+                letter: d.letter,
+                used_pct: d.used_pct,
+                total_gb: d.total_gb,
+            })
+            .collect();
+    }
+    if let Some(pct) = sys.battery.percent {
+        state.charger.battery_percent = pct;
+    }
+    state.charger.is_plugged_in = sys.battery.is_plugged_in;
+    state.charger.is_charging = sys.battery.is_charging;
+    state.prefs.caps_lock = sys.lock_keys.caps_lock;
+    state.prefs.num_lock = sys.lock_keys.num_lock;
+    state.prefs.scr_lock = sys.lock_keys.scr_lock;
 }
 
 fn main() -> eframe::Result {

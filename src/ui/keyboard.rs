@@ -59,9 +59,13 @@ pub fn render(ui: &mut egui::Ui, state: &mut AppState, accent: ThemeAccent) {
     // 1. Hero Keyboard Deck Chassis with full Pongo 725 6-row layout
     hud_panel(ui, accent, true, |ui| {
         let glow = state.keyboard.preview_color(time_sec);
+        let hw_suffix = match (state.keyboard.hw_color, state.keyboard.hw_brightness) {
+            (Some([r, g, b]), Some(lvl)) => format!("HW #{:02X}{:02X}{:02X} ({lvl}/4)  |  ", r, g, b),
+            _ => String::new(),
+        };
         let status_badge = if state.keyboard.selected_effect == KeyboardEffectKind::Static {
             format!(
-                "STATIC  #{:02X}{:02X}{:02X}  //  LVL {}/4",
+                "{hw_suffix}STATIC  #{:02X}{:02X}{:02X}  //  LVL {}/4",
                 state.keyboard.color[0],
                 state.keyboard.color[1],
                 state.keyboard.color[2],
@@ -69,7 +73,7 @@ pub fn render(ui: &mut egui::Ui, state: &mut AppState, accent: ThemeAccent) {
             )
         } else {
             format!(
-                "FX: {} ({})  //  LVL {}/4",
+                "{hw_suffix}FX: {} ({})  //  LVL {}/4",
                 state.keyboard.selected_effect.label().to_uppercase(),
                 if state.keyboard.effect_running { "RUNNING" } else { "PAUSED" },
                 state.keyboard.brightness
