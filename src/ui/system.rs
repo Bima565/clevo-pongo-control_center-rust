@@ -15,8 +15,14 @@ pub fn render(ui: &mut egui::Ui, state: &mut AppState, accent: ThemeAccent) {
         PowerMode::Entertainment => 0.88,
         PowerMode::Performance => 1.65,
     };
-    state.airflow_phase =
-        (state.airflow_phase + dt * airflow_speed * 2.0).rem_euclid(TAU);
+    state.airflow_phase = (state.airflow_phase + dt * airflow_speed * 2.0).rem_euclid(TAU);
+    let fan_rpm = match (state.cpu_fan_rpm, state.gpu_fan_rpm) {
+        (Some(cpu), Some(gpu)) => (cpu + gpu) as f32 * 0.5,
+        (Some(rpm), None) | (None, Some(rpm)) => rpm as f32,
+        (None, None) => 0.0,
+    };
+    state.fan_icon_phase =
+        (state.fan_icon_phase + dt * fan_rpm / 6000.0 * TAU * 5.0).rem_euclid(TAU);
     let airflow_phase = state.airflow_phase;
     let gpu_is_active = state.power_mode != PowerMode::PowerSaving;
     let gpu_clock = if gpu_is_active {
@@ -28,10 +34,8 @@ pub fn render(ui: &mut egui::Ui, state: &mut AppState, accent: ThemeAccent) {
     ui.ctx().request_repaint();
 
     // Floating, symmetrical CPU and GPU telemetry inspired by the RedMagic HUD.
-    let telemetry_rect = Rect::from_min_size(
-        ui.cursor().min,
-        Vec2::new(ui.available_width(), 274.0),
-    );
+    let telemetry_rect =
+        Rect::from_min_size(ui.cursor().min, Vec2::new(ui.available_width(), 274.0));
     ui.columns(2, |cols| {
         floating_telemetry(
             &mut cols[0],
@@ -102,7 +106,13 @@ pub fn render(ui: &mut egui::Ui, state: &mut AppState, accent: ThemeAccent) {
                 ui.horizontal(|ui| {
                     let (icon_r, _) =
                         ui.allocate_exact_size(Vec2::splat(18.0), egui::Sense::hover());
-                    paint_fan_icon(ui.painter(), icon_r.center(), 8.0, accent.main);
+                    paint_fan_icon(
+                        ui.painter(),
+                        icon_r.center(),
+                        8.0,
+                        state.fan_icon_phase,
+                        accent.main,
+                    );
                     ui.label(
                         RichText::new("COOLING // FAN MATRIX")
                             .monospace()
@@ -114,10 +124,8 @@ pub fn render(ui: &mut egui::Ui, state: &mut AppState, accent: ThemeAccent) {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         for mode in FanMode::ALL.into_iter().rev() {
                             let sel = state.fan_mode == mode;
-                            let (r, resp) = ui.allocate_exact_size(
-                                Vec2::new(66.0, 22.0),
-                                egui::Sense::click(),
-                            );
+                            let (r, resp) =
+                                ui.allocate_exact_size(Vec2::new(66.0, 22.0), egui::Sense::click());
                             ui.painter().rect(
                                 r,
                                 3.0,
@@ -143,19 +151,45 @@ pub fn render(ui: &mut egui::Ui, state: &mut AppState, accent: ThemeAccent) {
                 ui.add_space(10.0);
                 segmented_bar(
                     ui,
-                    &format!("CPU FAN  //  {} RPM", state.cpu_fan_rpm),
-                    &format!("{}%", state.cpu_fan_pct),
-                    state.cpu_fan_pct as f32 / 100.0,
+                    &format!(
+                        "CPU FAN  //  {}",
+                        state
+                            .cpu_fan_rpm
+                            .map_or_else(|| "N/A".to_owned(), |rpm| format!("{rpm} RPM"))
+                    ),
+                    &state
+                        .cpu_fan_pct
+                        .map_or_else(|| "N/A".to_owned(), |pct| format!("{pct}%")),
+                    state.cpu_fan_pct.unwrap_or(0) as f32 / 100.0,
                     accent.main,
                 );
                 ui.add_space(8.0);
                 segmented_bar(
                     ui,
-                    &format!("GPU FAN  //  {} RPM", state.gpu_fan_rpm),
-                    &format!("{}%", state.gpu_fan_pct),
-                    state.gpu_fan_pct as f32 / 100.0,
+                    &format!(
+                        "GPU FAN  //  {}",
+                        state
+                            .gpu_fan_rpm
+                            .map_or_else(|| "N/A".to_owned(), |rpm| format!("{rpm} RPM"))
+                    ),
+                    &state
+                        .gpu_fan_pct
+                        .map_or_else(|| "N/A".to_owned(), |pct| format!("{pct}%")),
+                    state.gpu_fan_pct.unwrap_or(0) as f32 / 100.0,
                     accent.main,
                 );
+                ui.add_space(4.0);
+                let (status, color) = if state.fan_monitor_connected {
+                    ("HARDWARE TELEMETRY // LIVE", EMERALD)
+                } else if state.fan_monitor_error.is_some() {
+                    ("HARDWARE TELEMETRY // UNAVAILABLE", TEXT_MID)
+                } else {
+                    ("HARDWARE TELEMETRY // CONNECTING", TEXT_MID)
+                };
+                let response = ui.label(RichText::new(status).monospace().size(9.0).color(color));
+                if let Some(error) = &state.fan_monitor_error {
+                    response.on_hover_text(error);
+                }
 
                 if state.fan_mode == FanMode::Custom {
                     ui.add_space(8.0);
@@ -256,15 +290,51 @@ pub fn render(ui: &mut egui::Ui, state: &mut AppState, accent: ThemeAccent) {
             hud_header(ui, accent, "IO //", "HARDWARE SWITCHES", Some("9 CHANNELS"));
 
             let switches: [(egui::ImageSource<'static>, &str, &mut bool); 9] = [
-                (egui::include_image!("../../assets/beranda/win_lock.svg"), "Win Lock", &mut state.prefs.win_key_lock),
-                (egui::include_image!("../../assets/beranda/swap_win_fn.svg"), "Swap Win-Fn", &mut state.prefs.swap_win_fn),
-                (egui::include_image!("../../assets/beranda/fn_lock.svg"), "Fn Lock", &mut state.prefs.fn_key_lock),
-                (egui::include_image!("../../assets/beranda/touchpad.svg"), "Touch Pad", &mut state.prefs.touchpad),
-                (egui::include_image!("../../assets/beranda/camera.svg"), "Camera", &mut state.prefs.camera),
-                (egui::include_image!("../../assets/beranda/airplane.svg"), "Airplane", &mut state.prefs.airplane),
-                (egui::include_image!("../../assets/beranda/caps_lock.svg"), "Caps Lock", &mut state.prefs.caps_lock),
-                (egui::include_image!("../../assets/beranda/num_lock.svg"), "Num Lock", &mut state.prefs.num_lock),
-                (egui::include_image!("../../assets/beranda/scr_lock.svg"), "Scr Lock", &mut state.prefs.scr_lock),
+                (
+                    egui::include_image!("../../assets/beranda/win_lock.svg"),
+                    "Win Lock",
+                    &mut state.prefs.win_key_lock,
+                ),
+                (
+                    egui::include_image!("../../assets/beranda/swap_win_fn.svg"),
+                    "Swap Win-Fn",
+                    &mut state.prefs.swap_win_fn,
+                ),
+                (
+                    egui::include_image!("../../assets/beranda/fn_lock.svg"),
+                    "Fn Lock",
+                    &mut state.prefs.fn_key_lock,
+                ),
+                (
+                    egui::include_image!("../../assets/beranda/touchpad.svg"),
+                    "Touch Pad",
+                    &mut state.prefs.touchpad,
+                ),
+                (
+                    egui::include_image!("../../assets/beranda/camera.svg"),
+                    "Camera",
+                    &mut state.prefs.camera,
+                ),
+                (
+                    egui::include_image!("../../assets/beranda/airplane.svg"),
+                    "Airplane",
+                    &mut state.prefs.airplane,
+                ),
+                (
+                    egui::include_image!("../../assets/beranda/caps_lock.svg"),
+                    "Caps Lock",
+                    &mut state.prefs.caps_lock,
+                ),
+                (
+                    egui::include_image!("../../assets/beranda/num_lock.svg"),
+                    "Num Lock",
+                    &mut state.prefs.num_lock,
+                ),
+                (
+                    egui::include_image!("../../assets/beranda/scr_lock.svg"),
+                    "Scr Lock",
+                    &mut state.prefs.scr_lock,
+                ),
             ];
 
             let mut iter = switches.into_iter();
@@ -371,14 +441,7 @@ fn floating_telemetry(
         (0.78_f32, 0.68_f32, 1.5_f32, 75),
         (0.55_f32, 0.42_f32, 1.2_f32, 55),
     ] {
-        let points = ellipse_arc_points(
-            center,
-            rx * scale_x,
-            ry * scale_y,
-            0.0,
-            TAU,
-            72,
-        );
+        let points = ellipse_arc_points(center, rx * scale_x, ry * scale_y, 0.0, TAU, 72);
         painter.add(egui::Shape::line(
             points,
             Stroke::new(
@@ -407,24 +470,17 @@ fn floating_telemetry(
             progress_sweep,
             (progress_sweep * 20.0).ceil().max(2.0) as usize,
         );
-        painter.add(egui::Shape::line(
-            progress,
-            Stroke::new(2.4_f32, color),
-        ));
+        painter.add(egui::Shape::line(progress, Stroke::new(2.4_f32, color)));
     }
 
     if active {
         let spinner_phase = phase - PI / 2.0;
-        let spinner =
-            ellipse_arc_points(center, rx, ry, spinner_phase, 1.4 + gust * 0.45, 28);
+        let spinner = ellipse_arc_points(center, rx, ry, spinner_phase, 1.4 + gust * 0.45, 28);
         painter.add(egui::Shape::line(
             spinner.clone(),
             Stroke::new(5.5_f32, glow),
         ));
-        painter.add(egui::Shape::line(
-            spinner,
-            Stroke::new(3.2_f32, color),
-        ));
+        painter.add(egui::Shape::line(spinner, Stroke::new(3.2_f32, color)));
         painter.text(
             center - Vec2::new(0.0, 3.0),
             egui::Align2::CENTER_CENTER,
@@ -481,37 +537,18 @@ fn paint_airflow_particles(
             let y = *lane_y + variation + wave * 4.0;
             let blend = travel;
             let color = Color32::from_rgb(
-                (cpu_color.r() as f32
-                    + (gpu_color.r() as f32 - cpu_color.r() as f32) * blend)
+                (cpu_color.r() as f32 + (gpu_color.r() as f32 - cpu_color.r() as f32) * blend)
                     as u8,
-                (cpu_color.g() as f32
-                    + (gpu_color.g() as f32 - cpu_color.g() as f32) * blend)
+                (cpu_color.g() as f32 + (gpu_color.g() as f32 - cpu_color.g() as f32) * blend)
                     as u8,
-                (cpu_color.b() as f32
-                    + (gpu_color.b() as f32 - cpu_color.b() as f32) * blend)
+                (cpu_color.b() as f32 + (gpu_color.b() as f32 - cpu_color.b() as f32) * blend)
                     as u8,
             );
-            let tail_len = 6.0 + ((particle_index * 7 + lane_index * 3) % 7) as f32
-                + speed * 1.5;
+            let tail_len = 6.0 + ((particle_index * 7 + lane_index * 3) % 7) as f32 + speed * 1.5;
             let alpha = (58.0 + speed * 14.0) as u8;
-            let glow = Color32::from_rgba_unmultiplied(
-                color.r(),
-                color.g(),
-                color.b(),
-                alpha / 5,
-            );
-            let tail = Color32::from_rgba_unmultiplied(
-                color.r(),
-                color.g(),
-                color.b(),
-                alpha / 2,
-            );
-            let head = Color32::from_rgba_unmultiplied(
-                color.r(),
-                color.g(),
-                color.b(),
-                alpha,
-            );
+            let glow = Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), alpha / 5);
+            let tail = Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), alpha / 2);
+            let head = Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), alpha);
             let position = Pos2::new(x, y);
             let tail_start = Pos2::new((x - tail_len).max(rect.min.x), y);
             let tail_end = Pos2::new((x - 2.0).max(rect.min.x), y);
@@ -672,7 +709,9 @@ fn tactical_switch(
         Vec2::splat(24.0),
     );
     let icon_col = if is_on { accent.main } else { TEXT_MID };
-    egui::Image::new(icon).tint(icon_col).paint_at(ui, icon_rect);
+    egui::Image::new(icon)
+        .tint(icon_col)
+        .paint_at(ui, icon_rect);
 
     // Label (bottom-left)
     ui.painter().text(

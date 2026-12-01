@@ -98,14 +98,22 @@ pub fn hud_panel(
         Pos2::new(r.min.x, r.min.y + cut),
     ];
 
-    let border_col = if accent_corner { accent.border } else { BORDER_DIM };
+    let border_col = if accent_corner {
+        accent.border
+    } else {
+        BORDER_DIM
+    };
     ui.painter().set(
         where_to_put_bg,
         Shape::convex_polygon(pts, BG_PANEL, Stroke::new(1.0_f32, border_col)),
     );
 
     let p = ui.painter();
-    let tick = if accent_corner { accent.main } else { BORDER_BRIGHT };
+    let tick = if accent_corner {
+        accent.main
+    } else {
+        BORDER_BRIGHT
+    };
     let b = 9.0_f32;
     p.line_segment(
         [Pos2::new(r.max.x - b, r.min.y), Pos2::new(r.max.x, r.min.y)],
@@ -173,7 +181,10 @@ pub fn arc_gauge(
     for i in 0..=steps {
         let t = i as f32 / steps as f32;
         let a = start_angle + total_sweep * t;
-        bg_pts.push(Pos2::new(center.x + radius * a.cos(), center.y + radius * a.sin()));
+        bg_pts.push(Pos2::new(
+            center.x + radius * a.cos(),
+            center.y + radius * a.sin(),
+        ));
     }
     painter.add(Shape::line(bg_pts, Stroke::new(7.0_f32, BG_PANEL_ALT)));
 
@@ -197,7 +208,10 @@ pub fn arc_gauge(
     for i in 0..=active_steps {
         let t = (i as f32 / active_steps as f32) * frac;
         let a = start_angle + total_sweep * t;
-        fg_pts.push(Pos2::new(center.x + radius * a.cos(), center.y + radius * a.sin()));
+        fg_pts.push(Pos2::new(
+            center.x + radius * a.cos(),
+            center.y + radius * a.sin(),
+        ));
     }
     let glow_col = Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 45);
     painter.add(Shape::line(fg_pts.clone(), Stroke::new(13.0_f32, glow_col)));
@@ -268,11 +282,17 @@ pub fn segmented_bar(
 }
 
 /// Draws a small crisp vector fan icon (4 blades).
-pub fn paint_fan_icon(painter: &egui::Painter, center: Pos2, radius: f32, color: Color32) {
+pub fn paint_fan_icon(
+    painter: &egui::Painter,
+    center: Pos2,
+    radius: f32,
+    rotation: f32,
+    color: Color32,
+) {
     painter.circle_stroke(center, radius, Stroke::new(1.2_f32, color));
     painter.circle_filled(center, radius * 0.24, color);
     for i in 0..4 {
-        let a = (i as f32) * (PI / 2.0) + 0.35;
+        let a = (i as f32) * (PI / 2.0) + rotation + 0.35;
         let tip = Pos2::new(
             center.x + radius * 0.8 * a.cos(),
             center.y + radius * 0.8 * a.sin(),
@@ -281,6 +301,10 @@ pub fn paint_fan_icon(painter: &egui::Painter, center: Pos2, radius: f32, color:
             center.x + radius * 0.55 * (a + 0.45).cos(),
             center.y + radius * 0.55 * (a + 0.45).sin(),
         );
-        painter.add(Shape::convex_polygon(vec![center, tip, side], color, Stroke::NONE));
+        painter.add(Shape::convex_polygon(
+            vec![center, tip, side],
+            color,
+            Stroke::NONE,
+        ));
     }
 }

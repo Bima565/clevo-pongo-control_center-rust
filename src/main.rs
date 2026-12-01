@@ -1,9 +1,11 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod hardware;
 mod state;
 mod ui;
 
 use eframe::egui::{self, Color32, CornerRadius, Margin, Pos2, Rect, RichText, Stroke, Vec2};
+use hardware::{FanMonitor, FanReadings};
 use state::{ActiveTab, AppState};
 use ui::{
     paint_hud_grid, ThemeAccent, BG_PANEL, BG_PANEL_ALT, BG_VOID, BORDER_BRIGHT, BORDER_DIM,
@@ -12,6 +14,7 @@ use ui::{
 
 struct PongoControlCenter {
     state: AppState,
+    fan_monitor: FanMonitor,
 }
 
 impl PongoControlCenter {
@@ -21,7 +24,10 @@ impl PongoControlCenter {
         let state = AppState::default();
         let accent = ThemeAccent::from_rgb(state.current_accent_rgb);
         apply_visuals(&cc.egui_ctx, accent);
-        Self { state }
+        Self {
+            state,
+            fan_monitor: FanMonitor::start(),
+        }
     }
 }
 
@@ -52,10 +58,9 @@ fn install_display_font(ctx: &egui::Context) {
         eprintln!("WINDIR is unset; using egui's built-in display font.");
     }
 
-    fonts.families.insert(
-        egui::FontFamily::Name("HudDisplay".into()),
-        display_fonts,
-    );
+    fonts
+        .families
+        .insert(egui::FontFamily::Name("HudDisplay".into()), display_fonts);
     ctx.set_fonts(fonts);
 }
 
@@ -74,6 +79,20 @@ fn apply_visuals(ctx: &egui::Context, accent: ThemeAccent) {
 
 impl eframe::App for PongoControlCenter {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if let Some(result) = self.fan_monitor.try_latest() {
+            match result {
+                Ok(readings) => apply_fan_readings(&mut self.state, readings),
+                Err(error) => {
+                    self.state.cpu_fan_rpm = None;
+                    self.state.cpu_fan_pct = None;
+                    self.state.gpu_fan_rpm = None;
+                    self.state.gpu_fan_pct = None;
+                    self.state.fan_monitor_connected = false;
+                    self.state.fan_monitor_error = Some(error);
+                }
+            }
+        }
+
         // Smoothly animate accent color when PowerMode changes
         let target = self.state.power_mode.accent_rgb();
         let mut animating = false;
@@ -106,11 +125,8 @@ impl eframe::App for PongoControlCenter {
             )
             .show(ctx, |ui| {
                 let bar_rect = ui.max_rect();
-                let drag_resp = ui.interact(
-                    bar_rect,
-                    ui.id().with("titlebar_drag"),
-                    egui::Sense::drag(),
-                );
+                let drag_resp =
+                    ui.interact(bar_rect, ui.id().with("titlebar_drag"), egui::Sense::drag());
                 if drag_resp.drag_started() {
                     ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
                 }
@@ -212,10 +228,18 @@ impl eframe::App for PongoControlCenter {
                         cp.rect(
                             c_rect,
                             4.0,
-                            if c_resp.hovered() { close_red } else { BG_PANEL_ALT },
+                            if c_resp.hovered() {
+                                close_red
+                            } else {
+                                BG_PANEL_ALT
+                            },
                             Stroke::new(
                                 1.0_f32,
-                                if c_resp.hovered() { close_red } else { BORDER_DIM },
+                                if c_resp.hovered() {
+                                    close_red
+                                } else {
+                                    BORDER_DIM
+                                },
                             ),
                             egui::StrokeKind::Inside,
                         );
@@ -242,13 +266,20 @@ impl eframe::App for PongoControlCenter {
                         mp.rect(
                             m_rect,
                             4.0,
-                            if m_resp.hovered() { BORDER_DIM } else { BG_PANEL_ALT },
+                            if m_resp.hovered() {
+                                BORDER_DIM
+                            } else {
+                                BG_PANEL_ALT
+                            },
                             Stroke::new(1.0_f32, BORDER_DIM),
                             egui::StrokeKind::Inside,
                         );
                         let mc = m_rect.center();
                         mp.line_segment(
-                            [Pos2::new(mc.x - 5.5, mc.y + 1.0), Pos2::new(mc.x + 5.5, mc.y + 1.0)],
+                            [
+                                Pos2::new(mc.x - 5.5, mc.y + 1.0),
+                                Pos2::new(mc.x + 5.5, mc.y + 1.0),
+                            ],
                             Stroke::new(1.6_f32, TEXT_MID),
                         );
                         if m_resp.clicked() {
@@ -292,6 +323,15 @@ impl eframe::App for PongoControlCenter {
                 });
             });
     }
+}
+
+fn apply_fan_readings(state: &mut AppState, readings: FanReadings) {
+    state.cpu_fan_rpm = readings.cpu_rpm;
+    state.cpu_fan_pct = Some(readings.cpu_duty_pct);
+    state.gpu_fan_rpm = readings.gpu_rpm;
+    state.gpu_fan_pct = Some(readings.gpu_duty_pct);
+    state.fan_monitor_connected = true;
+    state.fan_monitor_error = None;
 }
 
 fn main() -> eframe::Result {

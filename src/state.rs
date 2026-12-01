@@ -34,10 +34,10 @@ impl PowerMode {
 
     pub fn accent_rgb(self) -> [f32; 3] {
         match self {
-            Self::Performance => [255.0, 152.0, 24.0],  // Fiery Orange-Gold
+            Self::Performance => [255.0, 152.0, 24.0], // Fiery Orange-Gold
             Self::Entertainment => [28.0, 176.0, 255.0], // Electric Blue
-            Self::PowerSaving => [74.0, 222.0, 64.0],   // Neon Green
-            Self::Quiet => [86.0, 206.0, 196.0],        // Cool Teal
+            Self::PowerSaving => [74.0, 222.0, 64.0],  // Neon Green
+            Self::Quiet => [86.0, 206.0, 196.0],       // Cool Teal
         }
     }
 }
@@ -165,8 +165,9 @@ pub struct AppState {
     pub active_tab: ActiveTab,
     pub current_accent_rgb: [f32; 3],
     pub airflow_phase: f32,
+    pub fan_icon_phase: f32,
 
-    // System tab (mock telemetry only — no hardware calls yet)
+    // System-tab fan values are hardware-backed; other telemetry remains mocked.
     pub power_mode: PowerMode,
     pub fan_mode: FanMode,
     pub custom_fan_duty: u8,
@@ -176,10 +177,12 @@ pub struct AppState {
     pub gpu_clock_mhz: u32,
     pub gpu_temp_c: u32,
     pub gpu_usage_pct: u32,
-    pub cpu_fan_rpm: u32,
-    pub cpu_fan_pct: u32,
-    pub gpu_fan_rpm: u32,
-    pub gpu_fan_pct: u32,
+    pub cpu_fan_rpm: Option<u32>,
+    pub cpu_fan_pct: Option<u32>,
+    pub gpu_fan_rpm: Option<u32>,
+    pub gpu_fan_pct: Option<u32>,
+    pub fan_monitor_connected: bool,
+    pub fan_monitor_error: Option<String>,
     pub mem_usage_pct: u32,
     pub mem_total_gb: u32,
     pub drives: [StorageDrive; 3],
@@ -199,6 +202,7 @@ impl Default for AppState {
             active_tab: ActiveTab::System,
             current_accent_rgb: PowerMode::Quiet.accent_rgb(),
             airflow_phase: 0.0,
+            fan_icon_phase: 0.0,
             power_mode: PowerMode::Quiet,
             fan_mode: FanMode::Automatic,
             custom_fan_duty: 55,
@@ -208,16 +212,30 @@ impl Default for AppState {
             gpu_clock_mhz: 210,
             gpu_temp_c: 48,
             gpu_usage_pct: 0,
-            cpu_fan_rpm: 2319,
-            cpu_fan_pct: 32,
-            gpu_fan_rpm: 2319,
-            gpu_fan_pct: 32,
+            cpu_fan_rpm: None,
+            cpu_fan_pct: None,
+            gpu_fan_rpm: None,
+            gpu_fan_pct: None,
+            fan_monitor_connected: false,
+            fan_monitor_error: None,
             mem_usage_pct: 71,
             mem_total_gb: 16,
             drives: [
-                StorageDrive { letter: "C:", used_pct: 85, total_gb: 94 },
-                StorageDrive { letter: "D:", used_pct: 79, total_gb: 382 },
-                StorageDrive { letter: "E:", used_pct: 69, total_gb: 477 },
+                StorageDrive {
+                    letter: "C:",
+                    used_pct: 85,
+                    total_gb: 94,
+                },
+                StorageDrive {
+                    letter: "D:",
+                    used_pct: 79,
+                    total_gb: 382,
+                },
+                StorageDrive {
+                    letter: "E:",
+                    used_pct: 69,
+                    total_gb: 477,
+                },
             ],
             blue_light_filter: 0,
             prefs: PreferencesState {
@@ -305,7 +323,8 @@ impl KeyboardState {
                 }
                 KeyboardEffectKind::MusicAdaptive => {
                     // Simulated beat envelope for UI preview
-                    let beat = ((t * 3.4).sin().abs() * 0.7 + (t * 7.1).cos().abs() * 0.3).clamp(0.15, 1.0);
+                    let beat = ((t * 3.4).sin().abs() * 0.7 + (t * 7.1).cos().abs() * 0.3)
+                        .clamp(0.15, 1.0);
                     hsv_rgb((0.55 - beat * 0.45).rem_euclid(1.0), 0.95, beat)
                 }
                 KeyboardEffectKind::RgbZones => match ((t * 1.1) as u32) % 3 {
@@ -314,7 +333,9 @@ impl KeyboardState {
                     _ => [40, 110, 255],
                 },
                 KeyboardEffectKind::TypingBoost => hsv_rgb((t * 0.45) % 1.0, 0.95, 1.0),
-                KeyboardEffectKind::ScreenReactive => hsv_rgb((0.52 + (t * 0.08).sin() * 0.14).rem_euclid(1.0), 0.65, 0.95),
+                KeyboardEffectKind::ScreenReactive => {
+                    hsv_rgb((0.52 + (t * 0.08).sin() * 0.14).rem_euclid(1.0), 0.65, 0.95)
+                }
             }
         };
 
