@@ -2,173 +2,100 @@ use eframe::egui::{self, Color32, FontId, Pos2, Rect, RichText, Stroke, Vec2};
 
 use crate::state::{AppState, FanMode, PowerMode};
 use crate::ui::{
-    arc_gauge, hud_header, hud_panel, paint_fan_icon, segmented_bar, ThemeAccent, AMBER,
-    BG_PANEL_ALT, BORDER_BRIGHT, BORDER_DIM, CYBER_ICE, EMERALD, TEXT_HI, TEXT_LOW, TEXT_MID,
+    arc_gauge, display_font, hud_header, hud_panel, paint_fan_icon, segmented_bar, ThemeAccent,
+    AMBER, BG_PANEL_ALT, BORDER_BRIGHT, BORDER_DIM, CYBER_ICE, EMERALD, TEXT_HI, TEXT_MID,
 };
+use std::f32::consts::{PI, TAU};
 
 pub fn render(ui: &mut egui::Ui, state: &mut AppState, accent: ThemeAccent) {
-    // ROW 1: CPU Arc Telemetry | Center Power Profile Deck | GPU Arc Telemetry
-    ui.columns(3, |cols| {
-        // Left: CPU HUD Card
-        hud_panel(&mut cols[0], accent, true, |ui| {
-            hud_header(ui, accent, "CPU //", "i7-12650H", Some("10C / 16T"));
-            ui.horizontal(|ui| {
-                arc_gauge(
-                    ui,
-                    138.0,
-                    state.cpu_clock_mhz as f32 / 4700.0,
-                    &format!("{}", state.cpu_clock_mhz),
-                    "MHz",
-                    "CLOCK",
-                    accent.main,
-                );
-                ui.add_space(6.0);
-                ui.vertical(|ui| {
-                    ui.add_space(10.0);
-                    ui.label(RichText::new("THERMAL").monospace().size(9.5).color(TEXT_LOW));
-                    ui.label(
-                        RichText::new(format!("{}°C", state.cpu_temp_c))
-                            .monospace()
-                            .size(26.0)
-                            .strong()
-                            .color(accent.main),
-                    );
-                    ui.add_space(12.0);
-                    segmented_bar(
-                        ui,
-                        "LOAD",
-                        &format!("{}%", state.cpu_usage_pct),
-                        state.cpu_usage_pct as f32 / 100.0,
-                        accent.main,
-                    );
-                });
-            });
-        });
+    let dt = ui.input(|i| i.stable_dt).clamp(0.0, 0.05);
+    let airflow_speed = match state.power_mode {
+        PowerMode::Quiet => 0.24_f32,
+        PowerMode::PowerSaving => 0.42,
+        PowerMode::Entertainment => 0.88,
+        PowerMode::Performance => 1.65,
+    };
+    state.airflow_phase =
+        (state.airflow_phase + dt * airflow_speed * 2.0).rem_euclid(TAU);
+    let airflow_phase = state.airflow_phase;
+    let gpu_is_active = state.power_mode != PowerMode::PowerSaving;
+    let gpu_clock = if gpu_is_active {
+        state.gpu_clock_mhz.to_string()
+    } else {
+        "OFF".to_owned()
+    };
+    let gpu_clock_unit = if gpu_is_active { "MHz" } else { "" };
+    ui.ctx().request_repaint();
 
-        // Center: Power Profile Switchboard (each profile shows its signature color swatch!)
-        hud_panel(&mut cols[1], accent, true, |ui| {
-            hud_header(ui, accent, "PWR //", "DRIVE MODE", Some("PROFILE"));
-            for mode in PowerMode::ALL {
-                let active = state.power_mode == mode;
-                let mode_theme = ThemeAccent::from_rgb(mode.accent_rgb());
-                let (rect, resp) = ui.allocate_exact_size(
-                    Vec2::new(ui.available_width(), 30.0),
-                    egui::Sense::click(),
-                );
-                let p = ui.painter();
+    // Floating, symmetrical CPU and GPU telemetry inspired by the RedMagic HUD.
+    let telemetry_rect = Rect::from_min_size(
+        ui.cursor().min,
+        Vec2::new(ui.available_width(), 274.0),
+    );
+    ui.columns(2, |cols| {
+        floating_telemetry(
+            &mut cols[0],
+            "CPU",
+            "i7-12650H  //  10C / 16T",
+            &format!("{:.2}", state.cpu_clock_mhz as f32 / 1000.0),
+            "GHz",
+            state.cpu_usage_pct,
+            state.cpu_temp_c,
+            airflow_phase,
+            state.power_mode,
+            true,
+            accent.main,
+        );
+        floating_telemetry(
+            &mut cols[1],
+            "GPU",
+            "RTX 2050  //  4GB GDDR6",
+            &gpu_clock,
+            gpu_clock_unit,
+            state.gpu_usage_pct,
+            state.gpu_temp_c,
+            airflow_phase,
+            state.power_mode,
+            gpu_is_active,
+            EMERALD,
+        );
+    });
+    paint_airflow_particles(
+        &ui.painter().with_clip_rect(telemetry_rect),
+        telemetry_rect,
+        airflow_phase,
+        airflow_speed,
+        accent.main,
+        EMERALD,
+    );
 
-                let fill = if active {
-                    mode_theme.dim
-                } else if resp.hovered() {
-                    Color32::from_rgb(28, 32, 43)
-                } else {
-                    BG_PANEL_ALT
-                };
-                let stroke = if active {
-                    Stroke::new(1.3_f32, mode_theme.main)
-                } else if resp.hovered() {
-                    Stroke::new(1.0_f32, mode_theme.border)
-                } else {
-                    Stroke::new(1.0_f32, BORDER_DIM)
-                };
+    ui.add_space(6.0);
 
-                p.rect(rect, 4.0, fill, stroke, egui::StrokeKind::Inside);
-
-                // Left LED bar uses that mode's signature color
-                let led = Rect::from_min_size(
-                    Pos2::new(rect.min.x + 5.0, rect.min.y + 6.0),
-                    Vec2::new(3.5, rect.height() - 12.0),
-                );
-                p.rect_filled(
-                    led,
-                    1.5,
-                    if active {
-                        mode_theme.main
-                    } else {
-                        Color32::from_rgba_unmultiplied(
-                            mode_theme.main.r(),
-                            mode_theme.main.g(),
-                            mode_theme.main.b(),
-                            70,
-                        )
-                    },
-                );
-
-                // Mode SVG icon
-                let icon_rect = Rect::from_min_size(
-                    Pos2::new(rect.min.x + 15.0, rect.center().y - 8.0),
-                    Vec2::splat(16.0),
-                );
-                let icon_col = if active { mode_theme.main } else { TEXT_MID };
-                egui::Image::new(power_mode_icon(mode))
-                    .tint(icon_col)
-                    .paint_at(ui, icon_rect);
-
-                ui.painter().text(
-                    Pos2::new(rect.min.x + 38.0, rect.center().y),
-                    egui::Align2::LEFT_CENTER,
-                    mode.label().to_uppercase(),
-                    FontId::monospace(11.5),
-                    if active { TEXT_HI } else { TEXT_MID },
-                );
-
-                if active {
-                    ui.painter().text(
-                        Pos2::new(rect.max.x - 10.0, rect.center().y),
-                        egui::Align2::RIGHT_CENTER,
-                        "ACTIVE",
-                        FontId::monospace(9.5),
-                        mode_theme.main,
-                    );
-                }
-
-                if resp.clicked() {
-                    state.power_mode = mode;
-                }
-                ui.add_space(5.0);
-            }
-        });
-
-        // Right: GPU HUD Card
-        hud_panel(&mut cols[2], accent, true, |ui| {
-            hud_header(ui, accent, "GPU //", "RTX 2050", Some("4GB GDDR6"));
-            ui.horizontal(|ui| {
-                arc_gauge(
-                    ui,
-                    138.0,
-                    (state.gpu_clock_mhz as f32 / 1800.0).max(0.12),
-                    &format!("{}", state.gpu_clock_mhz),
-                    "MHz",
-                    "CORE",
-                    EMERALD,
-                );
-                ui.add_space(6.0);
-                ui.vertical(|ui| {
-                    ui.add_space(10.0);
-                    ui.label(RichText::new("THERMAL").monospace().size(9.5).color(TEXT_LOW));
-                    ui.label(
-                        RichText::new(format!("{}°C", state.gpu_temp_c))
-                            .monospace()
-                            .size(26.0)
-                            .strong()
-                            .color(EMERALD),
-                    );
-                    ui.add_space(12.0);
-                    segmented_bar(
-                        ui,
-                        "LOAD",
-                        &format!("{}%", state.gpu_usage_pct),
-                        state.gpu_usage_pct as f32 / 100.0,
-                        EMERALD,
-                    );
-                });
-            });
-        });
+    // Borderless power profile strip below the telemetry modules.
+    ui.horizontal(|ui| {
+        ui.label(
+            RichText::new("PWR //")
+                .font(display_font(11.0))
+                .strong()
+                .color(accent.main),
+        );
+        ui.label(
+            RichText::new("DRIVE MODE")
+                .font(display_font(13.0))
+                .strong()
+                .color(TEXT_HI),
+        );
+    });
+    ui.add_space(4.0);
+    ui.columns(4, |cols| {
+        for (col, mode) in cols.iter_mut().zip(PowerMode::ALL) {
+            power_profile_button(col, &mut state.power_mode, mode);
+        }
     });
 
     ui.add_space(12.0);
 
-    // ROW 2: Cooling / Fan Control Deck (left) | Hardware Switches (right)
+    // ROW 3: Cooling / Fan Control Deck (left) | Hardware Switches (right)
     ui.columns(2, |cols| {
         cols[0].vertical(|ui| {
             hud_panel(ui, accent, false, |ui| {
@@ -355,6 +282,311 @@ pub fn render(ui: &mut egui::Ui, state: &mut AppState, accent: ThemeAccent) {
             }
         });
     });
+}
+
+fn floating_telemetry(
+    ui: &mut egui::Ui,
+    component: &str,
+    model: &str,
+    clock: &str,
+    clock_unit: &str,
+    usage: u32,
+    temperature: u32,
+    airflow_phase: f32,
+    power_mode: PowerMode,
+    active: bool,
+    color: Color32,
+) {
+    let width = ui.available_width();
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 274.0), egui::Sense::hover());
+    let painter = ui.painter().with_clip_rect(rect);
+    let center = Pos2::new(rect.center().x, rect.min.y + 190.0);
+    let rx = (width * 0.34).min(170.0);
+    let ry = 29.0;
+    let usage = usage.min(100);
+    let speed = match power_mode {
+        PowerMode::Quiet => 0.20_f32,
+        PowerMode::PowerSaving => 0.42,
+        PowerMode::Entertainment => 0.78,
+        PowerMode::Performance => 1.45,
+    };
+    let phase = airflow_phase;
+    let gust = (phase * 2.1).sin() * 0.5 + 0.5;
+    let glow = Color32::from_rgba_unmultiplied(
+        color.r(),
+        color.g(),
+        color.b(),
+        (10.0 + speed * 6.0 + gust * 5.0) as u8,
+    );
+
+    painter.text(
+        Pos2::new(rect.center().x, rect.min.y + 12.0),
+        egui::Align2::CENTER_CENTER,
+        component,
+        display_font(21.0),
+        color,
+    );
+    painter.text(
+        Pos2::new(rect.center().x, rect.min.y + 30.0),
+        egui::Align2::CENTER_CENTER,
+        model,
+        display_font(13.0),
+        TEXT_MID,
+    );
+    if active {
+        let clock_rect = painter.text(
+            Pos2::new(rect.center().x, rect.min.y + 66.0),
+            egui::Align2::CENTER_CENTER,
+            clock,
+            display_font(47.0),
+            TEXT_HI,
+        );
+        painter.text(
+            Pos2::new(clock_rect.max.x + 7.0, clock_rect.center().y + 5.0),
+            egui::Align2::LEFT_CENTER,
+            clock_unit,
+            display_font(13.0),
+            color,
+        );
+    } else {
+        let off_alpha = (175.0 + gust * 80.0) as u8;
+        painter.text(
+            Pos2::new(rect.center().x, rect.min.y + 66.0),
+            egui::Align2::CENTER_CENTER,
+            "OFF",
+            display_font(40.0),
+            Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), off_alpha / 3),
+        );
+        painter.text(
+            Pos2::new(rect.center().x, rect.min.y + 66.0),
+            egui::Align2::CENTER_CENTER,
+            "OFF",
+            display_font(38.0),
+            Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), off_alpha),
+        );
+    }
+
+    for (scale_x, scale_y, line_width, alpha) in [
+        (1.0_f32, 1.0_f32, 2.0_f32, 50),
+        (0.78_f32, 0.68_f32, 1.5_f32, 75),
+        (0.55_f32, 0.42_f32, 1.2_f32, 55),
+    ] {
+        let points = ellipse_arc_points(
+            center,
+            rx * scale_x,
+            ry * scale_y,
+            0.0,
+            TAU,
+            72,
+        );
+        painter.add(egui::Shape::line(
+            points,
+            Stroke::new(
+                line_width,
+                Color32::from_rgba_unmultiplied(
+                    color.r(),
+                    color.g(),
+                    color.b(),
+                    if active { alpha } else { alpha / 4 },
+                ),
+            ),
+        ));
+    }
+
+    let progress_sweep = if active {
+        TAU * usage as f32 / 100.0
+    } else {
+        0.0
+    };
+    if progress_sweep > 0.0 {
+        let progress = ellipse_arc_points(
+            center,
+            rx * 0.78,
+            ry * 0.68,
+            -PI / 2.0,
+            progress_sweep,
+            (progress_sweep * 20.0).ceil().max(2.0) as usize,
+        );
+        painter.add(egui::Shape::line(
+            progress,
+            Stroke::new(2.4_f32, color),
+        ));
+    }
+
+    if active {
+        let spinner_phase = phase - PI / 2.0;
+        let spinner =
+            ellipse_arc_points(center, rx, ry, spinner_phase, 1.4 + gust * 0.45, 28);
+        painter.add(egui::Shape::line(
+            spinner.clone(),
+            Stroke::new(5.5_f32, glow),
+        ));
+        painter.add(egui::Shape::line(
+            spinner,
+            Stroke::new(3.2_f32, color),
+        ));
+        painter.text(
+            center - Vec2::new(0.0, 3.0),
+            egui::Align2::CENTER_CENTER,
+            format!("{usage}%"),
+            display_font(21.0),
+            TEXT_HI,
+        );
+        painter.text(
+            center + Vec2::new(0.0, 15.0),
+            egui::Align2::CENTER_CENTER,
+            "LOAD",
+            FontId::monospace(11.0),
+            color,
+        );
+        painter.text(
+            Pos2::new(rect.center().x, rect.max.y - 12.0),
+            egui::Align2::CENTER_CENTER,
+            format!("LOAD  {usage:02}%       TEMP  {temperature}°C"),
+            display_font(13.0),
+            TEXT_MID,
+        );
+    } else {
+        let off_center = Pos2::new(center.x, rect.max.y - 14.0);
+        painter.text(
+            off_center,
+            egui::Align2::CENTER_CENTER,
+            "GPU SUSPENDED  //  POWER SAVING",
+            display_font(12.0),
+            Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 160),
+        );
+    }
+}
+
+fn paint_airflow_particles(
+    painter: &egui::Painter,
+    rect: Rect,
+    phase: f32,
+    speed: f32,
+    cpu_color: Color32,
+    gpu_color: Color32,
+) {
+    let width = rect.width().max(1.0);
+    let lanes = [rect.min.y + 132.0, rect.min.y + 151.0];
+    let particles_per_lane = 18;
+
+    for (lane_index, lane_y) in lanes.iter().enumerate() {
+        for particle_index in 0..particles_per_lane {
+            let seed = particle_index as f32 / particles_per_lane as f32;
+            let lane_offset = lane_index as f32 * 0.43;
+            let travel = (seed + phase / TAU + lane_offset).fract();
+            let x = rect.min.x + travel * width;
+            let wave = (travel * TAU * 2.0 + lane_index as f32 * 0.8).sin();
+            let variation = ((particle_index * 17 + lane_index * 11) % 5) as f32 - 2.0;
+            let y = *lane_y + variation + wave * 4.0;
+            let blend = travel;
+            let color = Color32::from_rgb(
+                (cpu_color.r() as f32
+                    + (gpu_color.r() as f32 - cpu_color.r() as f32) * blend)
+                    as u8,
+                (cpu_color.g() as f32
+                    + (gpu_color.g() as f32 - cpu_color.g() as f32) * blend)
+                    as u8,
+                (cpu_color.b() as f32
+                    + (gpu_color.b() as f32 - cpu_color.b() as f32) * blend)
+                    as u8,
+            );
+            let tail_len = 6.0 + ((particle_index * 7 + lane_index * 3) % 7) as f32
+                + speed * 1.5;
+            let alpha = (58.0 + speed * 14.0) as u8;
+            let glow = Color32::from_rgba_unmultiplied(
+                color.r(),
+                color.g(),
+                color.b(),
+                alpha / 5,
+            );
+            let tail = Color32::from_rgba_unmultiplied(
+                color.r(),
+                color.g(),
+                color.b(),
+                alpha / 2,
+            );
+            let head = Color32::from_rgba_unmultiplied(
+                color.r(),
+                color.g(),
+                color.b(),
+                alpha,
+            );
+            let position = Pos2::new(x, y);
+            let tail_start = Pos2::new((x - tail_len).max(rect.min.x), y);
+            let tail_end = Pos2::new((x - 2.0).max(rect.min.x), y);
+
+            painter.line_segment([tail_start, tail_end], Stroke::new(3.0_f32, glow));
+            painter.line_segment([tail_start, tail_end], Stroke::new(1.0_f32, tail));
+            painter.circle_filled(position, 3.0 + speed * 0.15, glow);
+            painter.circle_filled(position, 1.4 + speed * 0.12, head);
+        }
+    }
+}
+
+fn ellipse_arc_points(
+    center: Pos2,
+    radius_x: f32,
+    radius_y: f32,
+    start_angle: f32,
+    sweep: f32,
+    steps: usize,
+) -> Vec<Pos2> {
+    (0..=steps)
+        .map(|i| {
+            let angle = start_angle + sweep * i as f32 / steps as f32;
+            Pos2::new(
+                center.x + radius_x * angle.cos(),
+                center.y + radius_y * angle.sin(),
+            )
+        })
+        .collect()
+}
+
+fn power_profile_button(ui: &mut egui::Ui, selected: &mut PowerMode, mode: PowerMode) {
+    let active = *selected == mode;
+    let theme = ThemeAccent::from_rgb(mode.accent_rgb());
+    let (rect, response) =
+        ui.allocate_exact_size(Vec2::new(ui.available_width(), 46.0), egui::Sense::click());
+    let fill = if active {
+        Color32::from_rgba_unmultiplied(theme.main.r(), theme.main.g(), theme.main.b(), 24)
+    } else if response.hovered() {
+        Color32::from_rgba_unmultiplied(theme.main.r(), theme.main.g(), theme.main.b(), 12)
+    } else {
+        Color32::TRANSPARENT
+    };
+    ui.painter().rect_filled(rect, 5.0, fill);
+
+    let icon_rect = Rect::from_min_size(
+        Pos2::new(rect.center().x - 9.0, rect.min.y + 3.0),
+        Vec2::splat(18.0),
+    );
+    egui::Image::new(power_mode_icon(mode))
+        .tint(if active { theme.main } else { TEXT_MID })
+        .paint_at(ui, icon_rect);
+    ui.painter().text(
+        Pos2::new(rect.center().x, rect.min.y + 29.0),
+        egui::Align2::CENTER_CENTER,
+        mode.label().to_uppercase(),
+        display_font(12.0),
+        if active { TEXT_HI } else { TEXT_MID },
+    );
+    if active {
+        let underline = Rect::from_center_size(
+            Pos2::new(rect.center().x, rect.max.y - 1.0),
+            Vec2::new(rect.width() * 0.55, 2.0),
+        );
+        ui.painter().rect_filled(underline, 1.0, theme.main);
+        ui.painter().rect_filled(
+            underline.expand2(Vec2::new(2.0, 2.0)),
+            2.0,
+            Color32::from_rgba_unmultiplied(theme.main.r(), theme.main.g(), theme.main.b(), 45),
+        );
+    }
+
+    if response.clicked() {
+        *selected = mode;
+    }
 }
 
 fn drive_mini_bar(

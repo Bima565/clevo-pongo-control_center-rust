@@ -16,12 +16,47 @@ struct PongoControlCenter {
 
 impl PongoControlCenter {
     fn new(cc: &eframe::CreationContext<'_>) -> Self {
+        install_display_font(&cc.egui_ctx);
         egui_extras::install_image_loaders(&cc.egui_ctx);
         let state = AppState::default();
         let accent = ThemeAccent::from_rgb(state.current_accent_rgb);
         apply_visuals(&cc.egui_ctx, accent);
         Self { state }
     }
+}
+
+fn install_display_font(ctx: &egui::Context) {
+    let mut fonts = egui::FontDefinitions::default();
+    let mut display_fonts = vec!["Ubuntu-Light".to_owned()];
+
+    if let Some(windows_dir) = std::env::var_os("WINDIR") {
+        let font_path = std::path::Path::new(&windows_dir)
+            .join("Fonts")
+            .join("bahnschrift.ttf");
+        match std::fs::read(&font_path) {
+            Ok(data) => {
+                fonts.font_data.insert(
+                    "pongo_bahnschrift".to_owned(),
+                    std::sync::Arc::new(egui::FontData::from_owned(data)),
+                );
+                display_fonts.insert(0, "pongo_bahnschrift".to_owned());
+            }
+            Err(error) => {
+                eprintln!(
+                    "Could not load {} ({error}); using egui's built-in display font.",
+                    font_path.display()
+                );
+            }
+        }
+    } else {
+        eprintln!("WINDIR is unset; using egui's built-in display font.");
+    }
+
+    fonts.families.insert(
+        egui::FontFamily::Name("HudDisplay".into()),
+        display_fonts,
+    );
+    ctx.set_fonts(fonts);
 }
 
 fn apply_visuals(ctx: &egui::Context, accent: ThemeAccent) {

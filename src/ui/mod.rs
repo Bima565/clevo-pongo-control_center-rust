@@ -5,6 +5,10 @@ pub mod system;
 use eframe::egui::{self, Color32, FontId, Pos2, Rect, RichText, Shape, Stroke, Vec2};
 use std::f32::consts::PI;
 
+pub fn display_font(size: f32) -> FontId {
+    FontId::new(size, egui::FontFamily::Name("HudDisplay".into()))
+}
+
 // Obsidian Carbon Base Palette
 pub const BG_VOID: Color32 = Color32::from_rgb(10, 11, 15);
 pub const BG_PANEL: Color32 = Color32::from_rgb(16, 18, 24);

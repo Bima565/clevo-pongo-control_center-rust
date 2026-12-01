@@ -164,6 +164,7 @@ pub struct StorageDrive {
 pub struct AppState {
     pub active_tab: ActiveTab,
     pub current_accent_rgb: [f32; 3],
+    pub airflow_phase: f32,
 
     // System tab (mock telemetry only — no hardware calls yet)
     pub power_mode: PowerMode,
@@ -197,6 +198,7 @@ impl Default for AppState {
         Self {
             active_tab: ActiveTab::System,
             current_accent_rgb: PowerMode::Quiet.accent_rgb(),
+            airflow_phase: 0.0,
             power_mode: PowerMode::Quiet,
             fan_mode: FanMode::Automatic,
             custom_fan_duty: 55,
