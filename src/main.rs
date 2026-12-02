@@ -60,6 +60,69 @@ impl PongoControlCenter {
         });
     }
 
+    fn resume_active_effect(&mut self, accent: ThemeAccent, show_osd: bool) {
+        self.state.keyboard.lighting_off = false;
+        if self.state.keyboard.brightness == 0 {
+            self.state.keyboard.brightness = 4;
+            self.keyboard_ctrl.set_brightness(
+                4,
+                self.state.keyboard.selected_effect,
+                self.state.keyboard.color,
+                self.state.keyboard.effect_running,
+            );
+        }
+
+        let active = self.state.keyboard.selected_effect;
+        if active == KeyboardEffectKind::Static {
+            self.state.keyboard.effect_running = false;
+            self.keyboard_ctrl.apply_static(self.state.keyboard.color);
+        } else {
+            self.state.keyboard.effect_running = true;
+            self.keyboard_ctrl.start_effect(active);
+        }
+
+        if show_osd {
+            let idx = KeyboardEffectKind::ALL
+                .iter()
+                .position(|k| *k == active)
+                .unwrap_or(0);
+            self.show_effect_osd(
+                OsdIcon::from(active),
+                accent,
+                &active.label().to_uppercase(),
+                &format!(
+                    "BACKLIGHT ON  //  {}/{}",
+                    idx + 1,
+                    KeyboardEffectKind::ALL.len()
+                ),
+            );
+        }
+    }
+
+    fn turn_off_lighting(&mut self, accent: ThemeAccent, show_osd: bool) {
+        self.state.keyboard.lighting_off = true;
+        self.state.keyboard.effect_running = false;
+        self.keyboard_ctrl.stop_lighting();
+        if show_osd {
+            self.show_effect_osd(
+                OsdIcon::Backlight,
+                accent,
+                "BACKLIGHT KEYBOARD OFF",
+                "KEYBOARD FX  //  OFF",
+            );
+        }
+    }
+
+    fn toggle_lighting(&mut self, accent: ThemeAccent) {
+        if self.state.keyboard.lighting_off {
+            logger::info("KB-CTRL", "Toggle lighting -> ON (resuming active effect)");
+            self.resume_active_effect(accent, true);
+        } else {
+            logger::info("KB-CTRL", "Toggle lighting -> OFF");
+            self.turn_off_lighting(accent, true);
+        }
+    }
+
     fn cycle_effect(&mut self, delta: isize, accent: ThemeAccent) {
         let all = KeyboardEffectKind::ALL;
         let cur = all
@@ -70,6 +133,11 @@ impl PongoControlCenter {
         let next = all[next_idx];
 
         self.state.keyboard.selected_effect = next;
+        self.state.keyboard.lighting_off = false;
+        if self.state.keyboard.brightness == 0 {
+            self.state.keyboard.brightness = 4;
+            self.keyboard_ctrl.set_brightness(4, next, self.state.keyboard.color, false);
+        }
         if next == KeyboardEffectKind::Static {
             self.state.keyboard.effect_running = false;
             self.keyboard_ctrl.apply_static(self.state.keyboard.color);
@@ -138,9 +206,23 @@ fn apply_visuals(ctx: &egui::Context, accent: ThemeAccent) {
 
 impl eframe::App for PongoControlCenter {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        let mut ec_hw_toggle: Option<bool> = None;
         if let Some(result) = self.fan_monitor.try_latest() {
             match result {
-                Ok(readings) => apply_fan_readings(&mut self.state, readings),
+                Ok(readings) => {
+                    // Detect hardware Fn + Numpad * backlight toggle from EC brightness transition
+                    if let (Some(prev_b), Some(kb)) =
+                        (self.state.keyboard.hw_brightness, readings.keyboard)
+                    {
+                        if prev_b > 0 && kb.brightness == 0 && !self.state.keyboard.lighting_off {
+                            ec_hw_toggle = Some(false);
+                        } else if prev_b == 0 && kb.brightness > 0 && self.state.keyboard.lighting_off
+                        {
+                            ec_hw_toggle = Some(true);
+                        }
+                    }
+                    apply_fan_readings(&mut self.state, readings);
+                }
                 Err(error) => {
                     if self.state.fan_monitor_error.as_deref() != Some(error.as_str()) {
                         logger::error("FAN-MON", &error);
@@ -186,11 +268,23 @@ impl eframe::App for PongoControlCenter {
         let accent = ThemeAccent::from_rgb(self.state.current_accent_rgb);
         apply_visuals(ctx, accent);
 
-        // Handle global Fn + Left/Right (or Ctrl+Alt + Left/Right) RGB effect cycling
+        // Sync hardware Fn + Numpad * backlight toggle detected from EC
+        if let Some(turn_on) = ec_hw_toggle {
+            if turn_on {
+                logger::info("EC-SYNC", "Hardware Fn+Numpad* ON detected -> resuming effect");
+                self.resume_active_effect(accent, true);
+            } else {
+                logger::info("EC-SYNC", "Hardware Fn+Numpad* OFF detected -> stopping effect");
+                self.turn_off_lighting(accent, true);
+            }
+        }
+
+        // Handle global Ctrl+Alt + Left/Right (cycle FX) and Ctrl+Alt + Numpad* (toggle ON/OFF)
         for ev in self.hotkeys.drain() {
             match ev {
                 HotkeyEvent::PrevEffect => self.cycle_effect(-1, accent),
                 HotkeyEvent::NextEffect => self.cycle_effect(1, accent),
+                HotkeyEvent::ToggleLighting => self.toggle_lighting(accent),
             }
         }
 
@@ -430,33 +524,35 @@ impl eframe::App for PongoControlCenter {
                                         ),
                                     );
                                 }
-                                KeyboardAction::StopLighting => {
-                                    self.keyboard_ctrl.stop_lighting();
-                                    self.show_effect_osd(
-                                        OsdIcon::Backlight,
-                                        accent,
-                                        "BACKLIGHT KEYBOARD OFF",
-                                        "KEYBOARD FX  //  STOPPED",
-                                    );
+                                KeyboardAction::ToggleLighting => {
+                                    self.toggle_lighting(accent);
                                 }
                                 KeyboardAction::SetBrightness(lvl) => {
-                                    self.keyboard_ctrl.set_brightness(
-                                        lvl,
-                                        self.state.keyboard.selected_effect,
-                                        self.state.keyboard.color,
-                                        self.state.keyboard.effect_running,
-                                    );
-                                    let title = if lvl == 0 {
-                                        "BACKLIGHT KEYBOARD OFF".to_owned()
+                                    if lvl == 0 {
+                                        self.turn_off_lighting(accent, true);
                                     } else {
-                                        format!("BRIGHTNESS {}%", lvl * 25)
-                                    };
-                                    self.show_effect_osd(
-                                        OsdIcon::Backlight,
-                                        accent,
-                                        &title,
-                                        "KEYBOARD LUM // LEVEL",
-                                    );
+                                        self.keyboard_ctrl.set_brightness(
+                                            lvl,
+                                            self.state.keyboard.selected_effect,
+                                            self.state.keyboard.color,
+                                            self.state.keyboard.effect_running,
+                                        );
+                                        if self.state.keyboard.selected_effect
+                                            != KeyboardEffectKind::Static
+                                            && !self.state.keyboard.effect_running
+                                        {
+                                            self.state.keyboard.effect_running = true;
+                                            self.keyboard_ctrl
+                                                .start_effect(self.state.keyboard.selected_effect);
+                                        }
+                                        let title = format!("BRIGHTNESS {}%", lvl * 25);
+                                        self.show_effect_osd(
+                                            OsdIcon::Backlight,
+                                            accent,
+                                            &title,
+                                            "KEYBOARD LUM // LEVEL",
+                                        );
+                                    }
                                 }
                                 KeyboardAction::SetSleepTimer {
                                     enabled,

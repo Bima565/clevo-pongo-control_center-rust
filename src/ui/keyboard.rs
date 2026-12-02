@@ -51,7 +51,7 @@ const fn kg(glyph: KeyGlyph, width: f32) -> KeyDef {
 pub enum KeyboardAction {
     ApplyStatic([u8; 3]),
     StartEffect(KeyboardEffectKind),
-    StopLighting,
+    ToggleLighting,
     SetBrightness(u8),
     SetSleepTimer {
         enabled: bool,
@@ -89,7 +89,13 @@ pub fn render(
                 state.keyboard.color[0], state.keyboard.color[1], state.keyboard.color[2]
             ),
         };
-        let status_badge = if state.keyboard.selected_effect == KeyboardEffectKind::Static {
+        let status_badge = if state.keyboard.lighting_off {
+            format!(
+                "{live_tag} // LIGHTING OFF ({})  //  LVL {}/4",
+                state.keyboard.selected_effect.label().to_uppercase(),
+                state.keyboard.brightness
+            )
+        } else if state.keyboard.selected_effect == KeyboardEffectKind::Static {
             format!(
                 "{live_tag} // STATIC {active_hex}  //  LVL {}/4",
                 state.keyboard.brightness
@@ -173,7 +179,7 @@ pub fn render(
             ui.add_space(10.0);
             ui.label(
                 RichText::new(format!(
-                    "{}  (Shortcut: Ctrl+Alt + Left/Right)",
+                    "{}  (Ctrl+Alt + Left/Right | Numpad*)",
                     state.keyboard.selected_effect.description()
                 ))
                 .size(11.0)
@@ -181,17 +187,14 @@ pub fn render(
             );
 
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let running = state.keyboard.effect_running;
+                let is_off = state.keyboard.lighting_off;
                 let (r, resp) =
                     ui.allocate_exact_size(Vec2::new(96.0, 24.0), egui::Sense::click());
                 let stop_col = Color32::from_rgb(239, 68, 68);
-                let is_static = state.keyboard.selected_effect == KeyboardEffectKind::Static;
-                let (btn_text, btn_col, btn_fill) = if is_static {
-                    ("TURN OFF", stop_col, Color32::from_rgb(56, 20, 24))
-                } else if running {
-                    ("STOP FX", stop_col, Color32::from_rgb(56, 20, 24))
+                let (btn_text, btn_col, btn_fill) = if is_off {
+                    ("TURN ON", accent.main, accent.dim)
                 } else {
-                    ("START FX", accent.main, accent.dim)
+                    ("TURN OFF", stop_col, Color32::from_rgb(56, 20, 24))
                 };
                 ui.painter().rect(
                     r,
@@ -208,13 +211,7 @@ pub fn render(
                     TEXT_HI,
                 );
                 if resp.clicked() {
-                    if is_static || running {
-                        state.keyboard.effect_running = false;
-                        actions.push(KeyboardAction::StopLighting);
-                    } else {
-                        state.keyboard.effect_running = true;
-                        actions.push(KeyboardAction::StartEffect(state.keyboard.selected_effect));
-                    }
+                    actions.push(KeyboardAction::ToggleLighting);
                 }
             });
         });
@@ -273,6 +270,7 @@ pub fn render(
 
                         if resp.clicked() {
                             state.keyboard.selected_effect = kind;
+                            state.keyboard.lighting_off = false;
                             if kind == KeyboardEffectKind::Static {
                                 state.keyboard.effect_running = false;
                                 actions.push(KeyboardAction::ApplyStatic(state.keyboard.color));
@@ -314,6 +312,7 @@ pub fn render(
                         state.keyboard.color = rgb;
                         state.keyboard.selected_effect = KeyboardEffectKind::Static;
                         state.keyboard.effect_running = false;
+                        state.keyboard.lighting_off = false;
                         actions.push(KeyboardAction::ApplyStatic(rgb));
                     }
                 }
@@ -325,6 +324,7 @@ pub fn render(
                 if ui.color_edit_button_srgb(&mut state.keyboard.color).changed() {
                     state.keyboard.selected_effect = KeyboardEffectKind::Static;
                     state.keyboard.effect_running = false;
+                    state.keyboard.lighting_off = false;
                     actions.push(KeyboardAction::ApplyStatic(state.keyboard.color));
                 }
                 ui.add_space(12.0);
@@ -363,6 +363,7 @@ pub fn render(
                     );
                     if resp.clicked() {
                         state.keyboard.brightness = i as u8;
+                        state.keyboard.lighting_off = i == 0;
                         actions.push(KeyboardAction::SetBrightness(i as u8));
                     }
                 }

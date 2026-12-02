@@ -4,6 +4,7 @@ use std::sync::mpsc::{self, Receiver, TryRecvError};
 pub enum HotkeyEvent {
     PrevEffect,
     NextEffect,
+    ToggleLighting,
 }
 
 pub struct GlobalHotkeys {
@@ -43,8 +44,10 @@ fn spawn_hotkey_thread(sender: mpsc::Sender<HotkeyEvent>, ctx: eframe::egui::Con
 
     const HOTKEY_PREV_ID: i32 = 1;
     const HOTKEY_NEXT_ID: i32 = 2;
+    const HOTKEY_TOGGLE_ID: i32 = 3;
     const VK_LEFT: u32 = 0x25;
     const VK_RIGHT: u32 = 0x27;
+    const VK_MULTIPLY: u32 = 0x6A; // Numpad *
 
     let _ = thread::Builder::new()
         .name("pongo-hotkeys".to_owned())
@@ -52,15 +55,18 @@ fn spawn_hotkey_thread(sender: mpsc::Sender<HotkeyEvent>, ctx: eframe::egui::Con
             let mods = MOD_CONTROL | MOD_ALT;
             let reg_prev = RegisterHotKey(None, HOTKEY_PREV_ID, mods, VK_LEFT);
             let reg_next = RegisterHotKey(None, HOTKEY_NEXT_ID, mods, VK_RIGHT);
+            let reg_toggle = RegisterHotKey(None, HOTKEY_TOGGLE_ID, mods, VK_MULTIPLY);
 
-            match (&reg_prev, &reg_next) {
-                (Ok(()), Ok(())) => crate::logger::info(
+            match (&reg_prev, &reg_next, &reg_toggle) {
+                (Ok(()), Ok(()), Ok(())) => crate::logger::info(
                     "HOTKEY",
-                    "RegisterHotKey OK: Ctrl+Alt+Left (Prev) & Ctrl+Alt+Right (Next)",
+                    "RegisterHotKey OK: Ctrl+Alt+Left/Right (FX) & Ctrl+Alt+Numpad* (Toggle)",
                 ),
                 _ => crate::logger::error(
                     "HOTKEY",
-                    &format!("RegisterHotKey failed: prev={reg_prev:?}, next={reg_next:?}"),
+                    &format!(
+                        "RegisterHotKey partial/failed: prev={reg_prev:?}, next={reg_next:?}, toggle={reg_toggle:?}"
+                    ),
                 ),
             }
 
@@ -70,6 +76,7 @@ fn spawn_hotkey_thread(sender: mpsc::Sender<HotkeyEvent>, ctx: eframe::egui::Con
                     let event = match msg.wParam.0 as i32 {
                         HOTKEY_PREV_ID => Some(HotkeyEvent::PrevEffect),
                         HOTKEY_NEXT_ID => Some(HotkeyEvent::NextEffect),
+                        HOTKEY_TOGGLE_ID => Some(HotkeyEvent::ToggleLighting),
                         _ => None,
                     };
                     if let Some(ev) = event {
@@ -85,5 +92,6 @@ fn spawn_hotkey_thread(sender: mpsc::Sender<HotkeyEvent>, ctx: eframe::egui::Con
 
             let _ = UnregisterHotKey(None, HOTKEY_PREV_ID);
             let _ = UnregisterHotKey(None, HOTKEY_NEXT_ID);
+            let _ = UnregisterHotKey(None, HOTKEY_TOGGLE_ID);
         });
 }

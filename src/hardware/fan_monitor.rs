@@ -82,7 +82,7 @@ fn monitor_fans(sender: mpsc::Sender<Result<FanReadings, String>>) {
                     if sender.send(Ok(readings)).is_err() {
                         return;
                     }
-                    thread::sleep(Duration::from_secs(1));
+                    thread::sleep(Duration::from_millis(500));
                 }
                 Err(error) => {
                     if sender.send(Err(error)).is_err() {
