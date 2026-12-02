@@ -1,5 +1,19 @@
+use std::sync::Mutex;
+
 mod fan_monitor;
+mod hotkey;
+mod keyboard_controller;
+#[cfg(windows)]
+pub mod keyboard_fx;
+mod osd;
 mod system_monitor;
 
+/// Global mutex serializing all calls into InsydeDCHU.dll across threads
+/// so fan polling and RGB keyboard writes never deadlock inside the OEM DLL.
+pub(crate) static DCHU_LOCK: Mutex<()> = Mutex::new(());
+
 pub use fan_monitor::{FanMonitor, FanReadings};
+pub use hotkey::{GlobalHotkeys, HotkeyEvent};
+pub use keyboard_controller::KeyboardController;
+pub use osd::{OsdMessage, OsdOverlay};
 pub use system_monitor::{SystemMonitor, SystemReadings};

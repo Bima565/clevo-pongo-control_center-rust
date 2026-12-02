@@ -5,8 +5,12 @@ mod state;
 mod ui;
 
 use eframe::egui::{self, Color32, CornerRadius, Margin, Pos2, Rect, RichText, Stroke, Vec2};
-use hardware::{FanMonitor, FanReadings, SystemMonitor, SystemReadings};
-use state::{ActiveTab, AppState, StorageDrive};
+use hardware::{
+    FanMonitor, FanReadings, GlobalHotkeys, HotkeyEvent, KeyboardController, OsdMessage,
+    OsdOverlay, SystemMonitor, SystemReadings,
+};
+use state::{ActiveTab, AppState, KeyboardEffectKind, StorageDrive};
+use ui::keyboard::KeyboardAction;
 use ui::{
     paint_hud_grid, ThemeAccent, BG_PANEL, BG_PANEL_ALT, BG_VOID, BORDER_BRIGHT, BORDER_DIM,
     EMERALD, TEXT_HI, TEXT_LOW, TEXT_MID,
@@ -16,20 +20,67 @@ struct PongoControlCenter {
     state: AppState,
     fan_monitor: FanMonitor,
     system_monitor: SystemMonitor,
+    keyboard_ctrl: KeyboardController,
+    hotkeys: GlobalHotkeys,
+    osd: OsdOverlay,
 }
 
 impl PongoControlCenter {
     fn new(cc: &eframe::CreationContext<'_>) -> Self {
         install_display_font(&cc.egui_ctx);
         egui_extras::install_image_loaders(&cc.egui_ctx);
-        let state = AppState::default();
+        let mut state = AppState::default();
+        let keyboard_ctrl = KeyboardController::new(state.keyboard.brightness);
+        state.keyboard.controller_connected = keyboard_ctrl.is_connected();
         let accent = ThemeAccent::from_rgb(state.current_accent_rgb);
         apply_visuals(&cc.egui_ctx, accent);
         Self {
             state,
             fan_monitor: FanMonitor::start(),
             system_monitor: SystemMonitor::start(),
+            keyboard_ctrl,
+            hotkeys: GlobalHotkeys::start(cc.egui_ctx.clone()),
+            osd: OsdOverlay::start(),
         }
+    }
+
+    fn show_effect_osd(&self, accent: ThemeAccent, title: &str, subtitle: &str) {
+        let idx = KeyboardEffectKind::ALL
+            .iter()
+            .position(|k| *k == self.state.keyboard.selected_effect)
+            .unwrap_or(0);
+        self.osd.show(OsdMessage {
+            subtitle: subtitle.to_owned(),
+            title: title.to_owned(),
+            accent_rgb: [accent.main.r(), accent.main.g(), accent.main.b()],
+            index: idx,
+            total: KeyboardEffectKind::ALL.len(),
+        });
+    }
+
+    fn cycle_effect(&mut self, delta: isize, accent: ThemeAccent) {
+        let all = KeyboardEffectKind::ALL;
+        let cur = all
+            .iter()
+            .position(|k| *k == self.state.keyboard.selected_effect)
+            .unwrap_or(0) as isize;
+        let next_idx = (cur + delta).rem_euclid(all.len() as isize) as usize;
+        let next = all[next_idx];
+
+        self.state.keyboard.selected_effect = next;
+        if next == KeyboardEffectKind::Static {
+            self.state.keyboard.effect_running = false;
+            self.keyboard_ctrl.apply_static(self.state.keyboard.color);
+        } else {
+            self.state.keyboard.effect_running = true;
+            self.keyboard_ctrl.start_effect(next);
+        }
+
+        self.show_effect_osd(
+            accent,
+            &next.label().to_uppercase(),
+            &format!("KEYBOARD FX  //  {}/{}", next_idx + 1, all.len()),
+        );
     }
 }
 
@@ -99,6 +150,12 @@ impl eframe::App for PongoControlCenter {
             apply_system_readings(&mut self.state, sys);
         }
 
+        // Mirror real-time outgoing RGB color & connection status from KeyboardController
+        self.state.keyboard.controller_connected = self.keyboard_ctrl.is_connected();
+        if let Some(live_rgb) = self.keyboard_ctrl.live_rgb() {
+            self.state.keyboard.live_output_rgb = Some(live_rgb);
+        }
+
         // Smoothly animate accent color when PowerMode changes
         let target = self.state.power_mode.accent_rgb();
         let mut animating = false;
@@ -119,6 +176,14 @@ impl eframe::App for PongoControlCenter {
 
         let accent = ThemeAccent::from_rgb(self.state.current_accent_rgb);
         apply_visuals(ctx, accent);
+
+        // Handle global Fn + Left/Right (or Ctrl+Alt + Left/Right) RGB effect cycling
+        for ev in self.hotkeys.drain() {
+            match ev {
+                HotkeyEvent::PrevEffect => self.cycle_effect(-1, accent),
+                HotkeyEvent::NextEffect => self.cycle_effect(1, accent),
+            }
+        }
 
         // Custom Borderless Top Cockpit Bar
         egui::TopBottomPanel::top("hud_topbar")
@@ -332,7 +397,63 @@ impl eframe::App for PongoControlCenter {
 
                 egui::ScrollArea::vertical().show(ui, |ui| match self.state.active_tab {
                     ActiveTab::System => ui::system::render(ui, &mut self.state, accent),
-                    ActiveTab::KeyboardLed => ui::keyboard::render(ui, &mut self.state, accent),
+                    ActiveTab::KeyboardLed => {
+                        let actions = ui::keyboard::render(ui, &mut self.state, accent);
+                        for action in actions {
+                            match action {
+                                KeyboardAction::ApplyStatic(rgb) => {
+                                    self.keyboard_ctrl.apply_static(rgb);
+                                }
+                                KeyboardAction::StartEffect(kind) => {
+                                    self.keyboard_ctrl.start_effect(kind);
+                                    let idx = KeyboardEffectKind::ALL
+                                        .iter()
+                                        .position(|k| *k == kind)
+                                        .unwrap_or(0);
+                                    self.show_effect_osd(
+                                        accent,
+                                        &kind.label().to_uppercase(),
+                                        &format!(
+                                            "KEYBOARD FX  //  {}/{}",
+                                            idx + 1,
+                                            KeyboardEffectKind::ALL.len()
+                                        ),
+                                    );
+                                }
+                                KeyboardAction::StopLighting => {
+                                    self.keyboard_ctrl.stop_lighting();
+                                    self.show_effect_osd(
+                                        accent,
+                                        "BACKLIGHT KEYBOARD OFF",
+                                        "KEYBOARD FX  //  STOPPED",
+                                    );
+                                }
+                                KeyboardAction::SetBrightness(lvl) => {
+                                    self.keyboard_ctrl.set_brightness(
+                                        lvl,
+                                        self.state.keyboard.selected_effect,
+                                        self.state.keyboard.color,
+                                        self.state.keyboard.effect_running,
+                                    );
+                                    let title = if lvl == 0 {
+                                        "BACKLIGHT KEYBOARD OFF".to_owned()
+                                    } else {
+                                        format!("BRIGHTNESS {}%", lvl * 25)
+                                    };
+                                    self.show_effect_osd(accent, &title, "KEYBOARD LUM // LEVEL");
+                                }
+                                KeyboardAction::SetSleepTimer {
+                                    enabled,
+                                    hours,
+                                    minutes,
+                                    seconds,
+                                } => {
+                                    self.keyboard_ctrl
+                                        .set_sleep_timer(enabled, hours, minutes, seconds);
+                                }
+                            }
+                        }
+                    }
                     ActiveTab::FlexiCharger => ui::charger::render(ui, &mut self.state, accent),
                 });
             });
@@ -351,18 +472,13 @@ fn apply_fan_readings(state: &mut AppState, readings: FanReadings) {
         state.gpu_temp_c = temp;
     }
     if let Some(kb) = readings.keyboard {
-        let color_changed_externally = state.keyboard.hw_color != Some(kb.color);
-        let bright_changed_externally = state.keyboard.hw_brightness != Some(kb.brightness);
         state.keyboard.hw_color = Some(kb.color);
         state.keyboard.hw_brightness = Some(kb.brightness);
 
-        if !state.keyboard.hw_synced || color_changed_externally {
-            state.keyboard.color = kb.color;
-        }
-        if !state.keyboard.hw_synced || bright_changed_externally {
-            state.keyboard.brightness = kb.brightness;
-        }
+        // Initial hardware sync on startup (never overwrite once user controls RGB here)
         if !state.keyboard.hw_synced {
+            state.keyboard.color = kb.color;
+            state.keyboard.brightness = kb.brightness;
             state.keyboard.sleep_timer_enabled = kb.sleep_enabled;
             state.keyboard.sleep_hours = kb.sleep_hours;
             state.keyboard.sleep_minutes = kb.sleep_minutes;

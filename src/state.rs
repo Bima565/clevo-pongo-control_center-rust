@@ -140,6 +140,8 @@ pub struct KeyboardState {
     pub selected_effect: KeyboardEffectKind,
     pub effect_running: bool,
     pub color: [u8; 3],
+    pub live_output_rgb: Option<[u8; 3]>,
+    pub controller_connected: bool,
     pub hw_color: Option<[u8; 3]>,
     pub hw_brightness: Option<u8>,
     pub hw_synced: bool,
@@ -260,8 +262,10 @@ impl Default for AppState {
             keyboard: KeyboardState {
                 override_boot_effect: false,
                 selected_effect: KeyboardEffectKind::Static,
-                effect_running: true,
+                effect_running: false,
                 color: [255, 59, 92],
+                live_output_rgb: None,
+                controller_connected: false,
                 hw_color: None,
                 hw_brightness: None,
                 hw_synced: false,
@@ -287,6 +291,13 @@ impl KeyboardState {
     pub fn preview_color(&self, time_sec: f64) -> Color32 {
         if self.brightness == 0 {
             return Color32::from_rgb(42, 46, 54);
+        }
+        // When the real hardware RGB controller is driving the keyboard, mirror its exact output!
+        if let Some([r, g, b]) = self.live_output_rgb {
+            if r == 0 && g == 0 && b == 0 {
+                return Color32::from_rgb(42, 46, 54);
+            }
+            return Color32::from_rgb(r, g, b);
         }
         let scale = self.brightness as f32 / 4.0;
         let base = if !self.effect_running || self.selected_effect == KeyboardEffectKind::Static {

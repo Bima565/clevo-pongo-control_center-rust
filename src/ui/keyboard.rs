@@ -48,7 +48,25 @@ const fn kg(glyph: KeyGlyph, width: f32) -> KeyDef {
     KeyDef { glyph, width }
 }
 
-pub fn render(ui: &mut egui::Ui, state: &mut AppState, accent: ThemeAccent) {
+pub enum KeyboardAction {
+    ApplyStatic([u8; 3]),
+    StartEffect(KeyboardEffectKind),
+    StopLighting,
+    SetBrightness(u8),
+    SetSleepTimer {
+        enabled: bool,
+        hours: u8,
+        minutes: u8,
+        seconds: u8,
+    },
+}
+
+pub fn render(
+    ui: &mut egui::Ui,
+    state: &mut AppState,
+    accent: ThemeAccent,
+) -> Vec<KeyboardAction> {
+    let mut actions = Vec::new();
     let time_sec = ui.input(|i| i.time);
     let is_dynamic_running =
         state.keyboard.effect_running && state.keyboard.selected_effect != KeyboardEffectKind::Static;
@@ -59,23 +77,28 @@ pub fn render(ui: &mut egui::Ui, state: &mut AppState, accent: ThemeAccent) {
     // 1. Hero Keyboard Deck Chassis with full Pongo 725 6-row layout
     hud_panel(ui, accent, true, |ui| {
         let glow = state.keyboard.preview_color(time_sec);
-        let hw_suffix = match (state.keyboard.hw_color, state.keyboard.hw_brightness) {
-            (Some([r, g, b]), Some(lvl)) => format!("HW #{:02X}{:02X}{:02X} ({lvl}/4)  |  ", r, g, b),
-            _ => String::new(),
+        let live_tag = if state.keyboard.controller_connected {
+            "LIVE"
+        } else {
+            "PREVIEW"
+        };
+        let active_hex = match state.keyboard.live_output_rgb {
+            Some([r, g, b]) => format!("#{:02X}{:02X}{:02X}", r, g, b),
+            None => format!(
+                "#{:02X}{:02X}{:02X}",
+                state.keyboard.color[0], state.keyboard.color[1], state.keyboard.color[2]
+            ),
         };
         let status_badge = if state.keyboard.selected_effect == KeyboardEffectKind::Static {
             format!(
-                "{hw_suffix}STATIC  #{:02X}{:02X}{:02X}  //  LVL {}/4",
-                state.keyboard.color[0],
-                state.keyboard.color[1],
-                state.keyboard.color[2],
+                "{live_tag} // STATIC {active_hex}  //  LVL {}/4",
                 state.keyboard.brightness
             )
         } else {
             format!(
-                "{hw_suffix}FX: {} ({})  //  LVL {}/4",
+                "{live_tag} // FX: {} ({}) {active_hex}  //  LVL {}/4",
                 state.keyboard.selected_effect.label().to_uppercase(),
-                if state.keyboard.effect_running { "RUNNING" } else { "PAUSED" },
+                if state.keyboard.effect_running { "ON" } else { "OFF" },
                 state.keyboard.brightness
             )
         };
@@ -127,8 +150,15 @@ pub fn render(ui: &mut egui::Ui, state: &mut AppState, accent: ThemeAccent) {
         if spec_resp.clicked() || spec_resp.dragged() {
             if let Some(pos) = spec_resp.interact_pointer_pos() {
                 let t = ((pos.x - spec_rect.min.x) / spec_rect.width()).clamp(0.0, 0.999);
-                state.keyboard.color = hsv_to_rgb(t, 0.95, 1.0);
-                state.keyboard.selected_effect = KeyboardEffectKind::Static;
+                let picked = hsv_to_rgb(t, 0.95, 1.0);
+                if state.keyboard.color != picked
+                    || state.keyboard.selected_effect != KeyboardEffectKind::Static
+                {
+                    state.keyboard.color = picked;
+                    state.keyboard.selected_effect = KeyboardEffectKind::Static;
+                    state.keyboard.effect_running = false;
+                    actions.push(KeyboardAction::ApplyStatic(picked));
+                }
             }
         }
     });
@@ -142,39 +172,48 @@ pub fn render(ui: &mut egui::Ui, state: &mut AppState, accent: ThemeAccent) {
             ui.label(RichText::new("KEYBOARD EFFECTS").size(13.0).strong().color(TEXT_HI));
             ui.add_space(10.0);
             ui.label(
-                RichText::new(state.keyboard.selected_effect.description())
-                    .size(11.0)
-                    .color(TEXT_MID),
+                RichText::new(format!(
+                    "{}  (Shortcut: Ctrl+Alt + Left/Right)",
+                    state.keyboard.selected_effect.description()
+                ))
+                .size(11.0)
+                .color(TEXT_MID),
             );
 
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if state.keyboard.selected_effect != KeyboardEffectKind::Static {
-                    let running = state.keyboard.effect_running;
-                    let (r, resp) =
-                        ui.allocate_exact_size(Vec2::new(86.0, 24.0), egui::Sense::click());
-                    let stop_col = Color32::from_rgb(239, 68, 68);
-                    let btn_col = if running { stop_col } else { accent.main };
-                    let btn_fill = if running {
-                        Color32::from_rgb(56, 20, 24)
+                let running = state.keyboard.effect_running;
+                let (r, resp) =
+                    ui.allocate_exact_size(Vec2::new(96.0, 24.0), egui::Sense::click());
+                let stop_col = Color32::from_rgb(239, 68, 68);
+                let is_static = state.keyboard.selected_effect == KeyboardEffectKind::Static;
+                let (btn_text, btn_col, btn_fill) = if is_static {
+                    ("TURN OFF", stop_col, Color32::from_rgb(56, 20, 24))
+                } else if running {
+                    ("STOP FX", stop_col, Color32::from_rgb(56, 20, 24))
+                } else {
+                    ("START FX", accent.main, accent.dim)
+                };
+                ui.painter().rect(
+                    r,
+                    4.0,
+                    btn_fill,
+                    Stroke::new(1.1_f32, btn_col),
+                    egui::StrokeKind::Inside,
+                );
+                ui.painter().text(
+                    r.center(),
+                    egui::Align2::CENTER_CENTER,
+                    btn_text,
+                    FontId::monospace(10.0),
+                    TEXT_HI,
+                );
+                if resp.clicked() {
+                    if is_static || running {
+                        state.keyboard.effect_running = false;
+                        actions.push(KeyboardAction::StopLighting);
                     } else {
-                        accent.dim
-                    };
-                    ui.painter().rect(
-                        r,
-                        4.0,
-                        btn_fill,
-                        Stroke::new(1.1_f32, btn_col),
-                        egui::StrokeKind::Inside,
-                    );
-                    ui.painter().text(
-                        r.center(),
-                        egui::Align2::CENTER_CENTER,
-                        if running { "STOP FX" } else { "START FX" },
-                        FontId::monospace(10.0),
-                        TEXT_HI,
-                    );
-                    if resp.clicked() {
-                        state.keyboard.effect_running = !state.keyboard.effect_running;
+                        state.keyboard.effect_running = true;
+                        actions.push(KeyboardAction::StartEffect(state.keyboard.selected_effect));
                     }
                 }
             });
@@ -234,7 +273,13 @@ pub fn render(ui: &mut egui::Ui, state: &mut AppState, accent: ThemeAccent) {
 
                         if resp.clicked() {
                             state.keyboard.selected_effect = kind;
-                            state.keyboard.effect_running = true;
+                            if kind == KeyboardEffectKind::Static {
+                                state.keyboard.effect_running = false;
+                                actions.push(KeyboardAction::ApplyStatic(state.keyboard.color));
+                            } else {
+                                state.keyboard.effect_running = true;
+                                actions.push(KeyboardAction::StartEffect(kind));
+                            }
                         }
                     }
                 }
@@ -268,6 +313,8 @@ pub fn render(ui: &mut egui::Ui, state: &mut AppState, accent: ThemeAccent) {
                     if resp.clicked() {
                         state.keyboard.color = rgb;
                         state.keyboard.selected_effect = KeyboardEffectKind::Static;
+                        state.keyboard.effect_running = false;
+                        actions.push(KeyboardAction::ApplyStatic(rgb));
                     }
                 }
             });
@@ -275,7 +322,11 @@ pub fn render(ui: &mut egui::Ui, state: &mut AppState, accent: ThemeAccent) {
             ui.add_space(14.0);
             ui.horizontal(|ui| {
                 ui.label(RichText::new("FINE PICKER").monospace().size(10.5).color(TEXT_MID));
-                ui.color_edit_button_srgb(&mut state.keyboard.color);
+                if ui.color_edit_button_srgb(&mut state.keyboard.color).changed() {
+                    state.keyboard.selected_effect = KeyboardEffectKind::Static;
+                    state.keyboard.effect_running = false;
+                    actions.push(KeyboardAction::ApplyStatic(state.keyboard.color));
+                }
                 ui.add_space(12.0);
                 ui.checkbox(
                     &mut state.keyboard.override_boot_effect,
@@ -312,41 +363,64 @@ pub fn render(ui: &mut egui::Ui, state: &mut AppState, accent: ThemeAccent) {
                     );
                     if resp.clicked() {
                         state.keyboard.brightness = i as u8;
+                        actions.push(KeyboardAction::SetBrightness(i as u8));
                     }
                 }
             });
 
             ui.add_space(14.0);
+            let mut timer_changed = false;
             ui.horizontal(|ui| {
                 ui.label(RichText::new("SLEEP TIMER").monospace().size(10.5).color(TEXT_LOW));
                 ui.add_space(8.0);
-                ui.radio_value(
-                    &mut state.keyboard.sleep_timer_enabled,
-                    false,
-                    RichText::new("OFF").monospace().size(11.0).color(TEXT_HI),
-                );
-                ui.radio_value(
-                    &mut state.keyboard.sleep_timer_enabled,
-                    true,
-                    RichText::new("ON").monospace().size(11.0).color(TEXT_HI),
-                );
+                timer_changed |= ui
+                    .radio_value(
+                        &mut state.keyboard.sleep_timer_enabled,
+                        false,
+                        RichText::new("OFF").monospace().size(11.0).color(TEXT_HI),
+                    )
+                    .changed();
+                timer_changed |= ui
+                    .radio_value(
+                        &mut state.keyboard.sleep_timer_enabled,
+                        true,
+                        RichText::new("ON").monospace().size(11.0).color(TEXT_HI),
+                    )
+                    .changed();
             });
 
             ui.add_space(6.0);
             ui.add_enabled_ui(state.keyboard.sleep_timer_enabled, |ui| {
                 ui.horizontal(|ui| {
                     ui.label(RichText::new("H").monospace().color(TEXT_MID));
-                    ui.add(egui::DragValue::new(&mut state.keyboard.sleep_hours).range(0..=23));
+                    timer_changed |= ui
+                        .add(egui::DragValue::new(&mut state.keyboard.sleep_hours).range(0..=23))
+                        .changed();
                     ui.label(RichText::new(":").monospace().color(TEXT_LOW));
                     ui.label(RichText::new("M").monospace().color(TEXT_MID));
-                    ui.add(egui::DragValue::new(&mut state.keyboard.sleep_minutes).range(0..=59));
+                    timer_changed |= ui
+                        .add(egui::DragValue::new(&mut state.keyboard.sleep_minutes).range(0..=59))
+                        .changed();
                     ui.label(RichText::new(":").monospace().color(TEXT_LOW));
                     ui.label(RichText::new("S").monospace().color(TEXT_MID));
-                    ui.add(egui::DragValue::new(&mut state.keyboard.sleep_seconds).range(0..=59));
+                    timer_changed |= ui
+                        .add(egui::DragValue::new(&mut state.keyboard.sleep_seconds).range(0..=59))
+                        .changed();
                 });
             });
+
+            if timer_changed {
+                actions.push(KeyboardAction::SetSleepTimer {
+                    enabled: state.keyboard.sleep_timer_enabled,
+                    hours: state.keyboard.sleep_hours,
+                    minutes: state.keyboard.sleep_minutes,
+                    seconds: state.keyboard.sleep_seconds,
+                });
+            }
         });
     });
+
+    actions
 }
 
 fn paint_pongo_keyboard(p: &egui::Painter, inner: Rect, glow: Color32, is_lit: bool) {

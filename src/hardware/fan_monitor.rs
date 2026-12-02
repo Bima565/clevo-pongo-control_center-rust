@@ -193,7 +193,20 @@ impl FanReader {
         const SENSOR_BUFFER_COMMAND: i32 = 12;
 
         let mut buffer = [0_u8; 256];
-        let status = unsafe { (self.get_buffer)(SENSOR_BUFFER_COMMAND, buffer.as_mut_ptr()) };
+        let mut kb_buf = [0_u8; 100];
+        let (status, kb_status) = {
+            let _guard = super::DCHU_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            let s = unsafe { (self.get_buffer)(SENSOR_BUFFER_COMMAND, buffer.as_mut_ptr()) };
+            let ks = if s == SENSOR_BUFFER_COMMAND {
+                self.read_app_settings.map(|read_settings| unsafe {
+                    read_settings(2, 0, kb_buf.len() as i32, kb_buf.as_mut_ptr())
+                })
+            } else {
+                None
+            };
+            (s, ks)
+        };
+
         // This DLL returns the command ID on a successful sensor-buffer read.
         if status != SENSOR_BUFFER_COMMAND {
             return Err(format!(
@@ -202,10 +215,8 @@ impl FanReader {
         }
 
         let mut readings = parse_sensor_buffer(&buffer);
-        if let Some(read_settings) = self.read_app_settings {
-            let mut kb_buf = [0_u8; 100];
-            let kb_status = unsafe { read_settings(2, 0, kb_buf.len() as i32, kb_buf.as_mut_ptr()) };
-            if kb_status >= 0 {
+        if let Some(ks) = kb_status {
+            if ks >= 0 {
                 readings.keyboard = Some(parse_keyboard_settings(&kb_buf));
             }
         }
