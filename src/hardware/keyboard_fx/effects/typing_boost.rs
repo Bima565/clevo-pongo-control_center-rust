@@ -32,6 +32,7 @@ impl Effect for TypingBoostEffect {
         const BASE_HUE_SPEED: f32 = 0.0038;
         const IMPULSE_HUE_NUDGE: f32 = 0.016;
 
+        keyboard::poll_fallback();
         let target_speed_boost = keyboard::get_typing_speed_boost();
         let target_intensity = keyboard::get_typing_intensity();
 

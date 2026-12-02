@@ -15,5 +15,5 @@ pub(crate) static DCHU_LOCK: Mutex<()> = Mutex::new(());
 pub use fan_monitor::{FanMonitor, FanReadings};
 pub use hotkey::{GlobalHotkeys, HotkeyEvent};
 pub use keyboard_controller::KeyboardController;
-pub use osd::{OsdMessage, OsdOverlay};
+pub use osd::{OsdIcon, OsdMessage, OsdOverlay};
 pub use system_monitor::{SystemMonitor, SystemReadings};

@@ -128,7 +128,16 @@ fn keyboard_worker_loop(
     live_rgb: Arc<Mutex<Option<[u8; 3]>>>,
     connected: Arc<AtomicBool>,
 ) {
-    let writer = InsydeKeyboardWriter::connect().ok();
+    let writer = match InsydeKeyboardWriter::connect() {
+        Ok(w) => {
+            crate::logger::info("KB-CTRL", "Connected to InsydeDCHU.dll keyboard RGB");
+            Some(w)
+        }
+        Err(err) => {
+            crate::logger::error("KB-CTRL", &format!("InsydeDCHU.dll connect failed: {err}"));
+            None
+        }
+    };
     connected.store(writer.is_some(), Ordering::Relaxed);
 
     let mut active_effect: Option<Box<dyn Effect>> = None;
@@ -198,6 +207,11 @@ fn keyboard_worker_loop(
                         KeyboardEffectKind::ScreenReactive => "screenreactive",
                     };
                     active_effect = effects::create_effect(theme_id);
+                    if active_effect.is_some() {
+                        crate::logger::info("KB-CTRL", &format!("Started effect: {theme_id}"));
+                    } else {
+                        crate::logger::error("KB-CTRL", &format!("Unknown effect id: {theme_id}"));
+                    }
                     next_frame_at = Instant::now();
                 }
                 KeyboardCmd::StopLighting => {

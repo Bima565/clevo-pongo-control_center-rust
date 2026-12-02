@@ -1,12 +1,13 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod hardware;
+mod logger;
 mod state;
 mod ui;
 
 use eframe::egui::{self, Color32, CornerRadius, Margin, Pos2, Rect, RichText, Stroke, Vec2};
 use hardware::{
-    FanMonitor, FanReadings, GlobalHotkeys, HotkeyEvent, KeyboardController, OsdMessage,
+    FanMonitor, FanReadings, GlobalHotkeys, HotkeyEvent, KeyboardController, OsdIcon, OsdMessage,
     OsdOverlay, SystemMonitor, SystemReadings,
 };
 use state::{ActiveTab, AppState, KeyboardEffectKind, StorageDrive};
@@ -44,12 +45,13 @@ impl PongoControlCenter {
         }
     }
 
-    fn show_effect_osd(&self, accent: ThemeAccent, title: &str, subtitle: &str) {
+    fn show_effect_osd(&self, icon: OsdIcon, accent: ThemeAccent, title: &str, subtitle: &str) {
         let idx = KeyboardEffectKind::ALL
             .iter()
             .position(|k| *k == self.state.keyboard.selected_effect)
             .unwrap_or(0);
         self.osd.show(OsdMessage {
+            icon,
             subtitle: subtitle.to_owned(),
             title: title.to_owned(),
             accent_rgb: [accent.main.r(), accent.main.g(), accent.main.b()],
@@ -77,6 +79,7 @@ impl PongoControlCenter {
         }
 
         self.show_effect_osd(
+            OsdIcon::from(next),
             accent,
             &next.label().to_uppercase(),
             &format!("KEYBOARD FX  //  {}/{}", next_idx + 1, all.len()),
@@ -101,14 +104,17 @@ fn install_display_font(ctx: &egui::Context) {
                 display_fonts.insert(0, "pongo_bahnschrift".to_owned());
             }
             Err(error) => {
-                eprintln!(
-                    "Could not load {} ({error}); using egui's built-in display font.",
-                    font_path.display()
+                logger::warn(
+                    "FONT",
+                    &format!(
+                        "Could not load {} ({error}); using egui built-in font",
+                        font_path.display()
+                    ),
                 );
             }
         }
     } else {
-        eprintln!("WINDIR is unset; using egui's built-in display font.");
+        logger::warn("FONT", "WINDIR is unset; using egui built-in font");
     }
 
     fonts
@@ -136,6 +142,9 @@ impl eframe::App for PongoControlCenter {
             match result {
                 Ok(readings) => apply_fan_readings(&mut self.state, readings),
                 Err(error) => {
+                    if self.state.fan_monitor_error.as_deref() != Some(error.as_str()) {
+                        logger::error("FAN-MON", &error);
+                    }
                     self.state.cpu_fan_rpm = None;
                     self.state.cpu_fan_pct = None;
                     self.state.gpu_fan_rpm = None;
@@ -411,6 +420,7 @@ impl eframe::App for PongoControlCenter {
                                         .position(|k| *k == kind)
                                         .unwrap_or(0);
                                     self.show_effect_osd(
+                                        OsdIcon::from(kind),
                                         accent,
                                         &kind.label().to_uppercase(),
                                         &format!(
@@ -423,6 +433,7 @@ impl eframe::App for PongoControlCenter {
                                 KeyboardAction::StopLighting => {
                                     self.keyboard_ctrl.stop_lighting();
                                     self.show_effect_osd(
+                                        OsdIcon::Backlight,
                                         accent,
                                         "BACKLIGHT KEYBOARD OFF",
                                         "KEYBOARD FX  //  STOPPED",
@@ -440,7 +451,12 @@ impl eframe::App for PongoControlCenter {
                                     } else {
                                         format!("BRIGHTNESS {}%", lvl * 25)
                                     };
-                                    self.show_effect_osd(accent, &title, "KEYBOARD LUM // LEVEL");
+                                    self.show_effect_osd(
+                                        OsdIcon::Backlight,
+                                        accent,
+                                        &title,
+                                        "KEYBOARD LUM // LEVEL",
+                                    );
                                 }
                                 KeyboardAction::SetSleepTimer {
                                     enabled,
@@ -534,6 +550,8 @@ fn apply_system_readings(state: &mut AppState, sys: SystemReadings) {
 }
 
 fn main() -> eframe::Result {
+    logger::init();
+
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("PONGO // 725 Control HUD")

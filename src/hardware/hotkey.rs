@@ -14,7 +14,7 @@ impl GlobalHotkeys {
     pub fn start(ctx: eframe::egui::Context) -> Self {
         let (sender, receiver) = mpsc::channel();
         #[cfg(windows)]
-        spawn_hook_thread(sender, ctx);
+        spawn_hotkey_thread(sender, ctx);
         #[cfg(not(windows))]
         let _ = (sender, ctx);
         Self { receiver }
@@ -32,90 +32,58 @@ impl GlobalHotkeys {
 }
 
 #[cfg(windows)]
-fn spawn_hook_thread(sender: mpsc::Sender<HotkeyEvent>, ctx: eframe::egui::Context) {
-    use std::sync::atomic::{AtomicBool, Ordering};
-    use std::sync::Mutex;
+fn spawn_hotkey_thread(sender: mpsc::Sender<HotkeyEvent>, ctx: eframe::egui::Context) {
     use std::thread;
-    use windows::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
-    use windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
+    use windows::Win32::UI::Input::KeyboardAndMouse::{
+        RegisterHotKey, UnregisterHotKey, MOD_ALT, MOD_CONTROL,
+    };
     use windows::Win32::UI::WindowsAndMessaging::{
-        CallNextHookEx, DispatchMessageW, GetMessageW, SetWindowsHookExW, TranslateMessage,
-        UnhookWindowsHookEx, KBDLLHOOKSTRUCT, MSG, WH_KEYBOARD_LL, WM_KEYDOWN, WM_KEYUP,
-        WM_SYSKEYDOWN, WM_SYSKEYUP,
+        DispatchMessageW, GetMessageW, TranslateMessage, MSG, WM_HOTKEY,
     };
 
-    static SENDER: Mutex<Option<(mpsc::Sender<HotkeyEvent>, eframe::egui::Context)>> =
-        Mutex::new(None);
-    static FN_HELD: AtomicBool = AtomicBool::new(false);
-
-    if let Ok(mut guard) = SENDER.lock() {
-        *guard = Some((sender, ctx));
-    }
-
-    unsafe extern "system" fn hook_proc(
-        n_code: i32,
-        w_param: WPARAM,
-        l_param: LPARAM,
-    ) -> LRESULT {
-        if n_code >= 0 {
-            let msg = w_param.0 as u32;
-            let kbd = &*(l_param.0 as *const KBDLLHOOKSTRUCT);
-            let vk = kbd.vkCode;
-            let scan = kbd.scanCode;
-
-            // Track Clevo/Insyde Fn key when exposed to Windows (vk 0xFF or scan 0x63 / 0x73)
-            let is_fn_key = vk == 0xFF || scan == 0x63 || scan == 0x73;
-            if is_fn_key {
-                if msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN {
-                    FN_HELD.store(true, Ordering::Relaxed);
-                } else if msg == WM_KEYUP || msg == WM_SYSKEYUP {
-                    FN_HELD.store(false, Ordering::Relaxed);
-                }
-            }
-
-            if msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN {
-                const VK_LEFT: u32 = 0x25;
-                const VK_RIGHT: u32 = 0x27;
-                const VK_CONTROL: i32 = 0x11;
-                const VK_MENU: i32 = 0x12; // Alt
-
-                let fn_down = FN_HELD.load(Ordering::Relaxed);
-                let ctrl_alt_down = (GetAsyncKeyState(VK_CONTROL) as u16 & 0x8000) != 0
-                    && (GetAsyncKeyState(VK_MENU) as u16 & 0x8000) != 0;
-
-                if fn_down || ctrl_alt_down {
-                    let ev = match vk {
-                        VK_LEFT => Some(HotkeyEvent::PrevEffect),
-                        VK_RIGHT => Some(HotkeyEvent::NextEffect),
-                        _ => None,
-                    };
-                    if let Some(event) = ev {
-                        if let Ok(guard) = SENDER.lock() {
-                            if let Some((tx, egui_ctx)) = guard.as_ref() {
-                                let _ = tx.send(event);
-                                egui_ctx.request_repaint();
-                            }
-                        }
-                        // Swallow the hotkey so it doesn't scroll/jump text while cycling RGB FX
-                        return LRESULT(1);
-                    }
-                }
-            }
-        }
-
-        CallNextHookEx(None, n_code, w_param, l_param)
-    }
+    const HOTKEY_PREV_ID: i32 = 1;
+    const HOTKEY_NEXT_ID: i32 = 2;
+    const VK_LEFT: u32 = 0x25;
+    const VK_RIGHT: u32 = 0x27;
 
     let _ = thread::Builder::new()
         .name("pongo-hotkeys".to_owned())
         .spawn(move || unsafe {
-            if let Ok(hook) = SetWindowsHookExW(WH_KEYBOARD_LL, Some(hook_proc), None, 0) {
-                let mut msg = MSG::default();
-                while GetMessageW(&mut msg, None, 0, 0).into() {
+            let mods = MOD_CONTROL | MOD_ALT;
+            let reg_prev = RegisterHotKey(None, HOTKEY_PREV_ID, mods, VK_LEFT);
+            let reg_next = RegisterHotKey(None, HOTKEY_NEXT_ID, mods, VK_RIGHT);
+
+            match (&reg_prev, &reg_next) {
+                (Ok(()), Ok(())) => crate::logger::info(
+                    "HOTKEY",
+                    "RegisterHotKey OK: Ctrl+Alt+Left (Prev) & Ctrl+Alt+Right (Next)",
+                ),
+                _ => crate::logger::error(
+                    "HOTKEY",
+                    &format!("RegisterHotKey failed: prev={reg_prev:?}, next={reg_next:?}"),
+                ),
+            }
+
+            let mut msg = MSG::default();
+            while GetMessageW(&mut msg, None, 0, 0).into() {
+                if msg.message == WM_HOTKEY {
+                    let event = match msg.wParam.0 as i32 {
+                        HOTKEY_PREV_ID => Some(HotkeyEvent::PrevEffect),
+                        HOTKEY_NEXT_ID => Some(HotkeyEvent::NextEffect),
+                        _ => None,
+                    };
+                    if let Some(ev) = event {
+                        crate::logger::info("HOTKEY", &format!("WM_HOTKEY triggered {ev:?}"));
+                        let _ = sender.send(ev);
+                        ctx.request_repaint();
+                    }
+                } else {
                     let _ = TranslateMessage(&msg);
                     DispatchMessageW(&msg);
                 }
-                let _ = UnhookWindowsHookEx(hook);
             }
+
+            let _ = UnregisterHotKey(None, HOTKEY_PREV_ID);
+            let _ = UnregisterHotKey(None, HOTKEY_NEXT_ID);
         });
 }

@@ -1,8 +1,9 @@
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Mutex, Once};
 use std::thread;
 use windows::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::SystemInformation::GetTickCount64;
+use windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
 use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, DispatchMessageW, GetMessageW, PostThreadMessageW, SetWindowsHookExW,
     TranslateMessage, UnhookWindowsHookEx, KBDLLHOOKSTRUCT, MSG, WH_KEYBOARD_LL,
@@ -32,7 +33,39 @@ static STATE: Mutex<KeyboardState> = Mutex::new(KeyboardState {
 
 static IMPULSE_BITS: AtomicU32 = AtomicU32::new(0);
 static HOOK_THREAD_ID: AtomicU32 = AtomicU32::new(0);
+static HOOK_SAW_KEY: AtomicBool = AtomicBool::new(false);
 static START_ONCE: Once = Once::new();
+
+fn record_key_down(vk: usize, now: u64) {
+    if let Ok(mut state) = STATE.lock() {
+        let is_repeat = state.key_state[vk];
+        if !is_repeat {
+            state.key_state[vk] = true;
+            state.pressed_count += 1;
+
+            let idx = state.history_idx % HISTORY_SIZE;
+            state.history[idx] = now;
+            state.history_idx = state.history_idx.wrapping_add(1);
+
+            add_impulse(0.35);
+        } else {
+            add_impulse(0.08);
+        }
+        state.last_key_down = now;
+    }
+}
+
+fn record_key_up(vk: usize, now: u64) {
+    if let Ok(mut state) = STATE.lock() {
+        if state.key_state[vk] {
+            state.key_state[vk] = false;
+            if state.pressed_count > 0 {
+                state.pressed_count -= 1;
+            }
+        }
+        state.last_key_up = now;
+    }
+}
 
 unsafe extern "system" fn low_level_keyboard_proc(
     n_code: i32,
@@ -46,34 +79,12 @@ unsafe extern "system" fn low_level_keyboard_proc(
         let now = GetTickCount64();
 
         if msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN {
-            if let Ok(mut state) = STATE.lock() {
-                let is_repeat = state.key_state[vk];
-                if !is_repeat {
-                    state.key_state[vk] = true;
-                    state.pressed_count += 1;
-
-                    let idx = state.history_idx % HISTORY_SIZE;
-                    state.history[idx] = now;
-                    state.history_idx = state.history_idx.wrapping_add(1);
-
-                    // Add impulse for new key press
-                    add_impulse(0.35);
-                } else {
-                    // Holding key repeat
-                    add_impulse(0.08);
-                }
-                state.last_key_down = now;
+            if !HOOK_SAW_KEY.swap(true, Ordering::Relaxed) {
+                crate::logger::info("TYPING", "WH_KEYBOARD_LL receiving keystrokes");
             }
+            record_key_down(vk, now);
         } else if msg == WM_KEYUP || msg == WM_SYSKEYUP {
-            if let Ok(mut state) = STATE.lock() {
-                if state.key_state[vk] {
-                    state.key_state[vk] = false;
-                    if state.pressed_count > 0 {
-                        state.pressed_count -= 1;
-                    }
-                }
-                state.last_key_up = now;
-            }
+            record_key_up(vk, now);
         }
     }
 
@@ -105,24 +116,51 @@ pub fn start() {
             let thread_id = windows::Win32::System::Threading::GetCurrentThreadId();
             HOOK_THREAD_ID.store(thread_id, Ordering::SeqCst);
 
-            let hook = SetWindowsHookExW(
+            match SetWindowsHookExW(
                 WH_KEYBOARD_LL,
                 Some(low_level_keyboard_proc),
                 None,
                 0,
-            );
-
-            if let Ok(hook) = hook {
-                let mut msg = MSG::default();
-                while GetMessageW(&mut msg, None, 0, 0).into() {
-                    let _ = TranslateMessage(&msg);
-                    DispatchMessageW(&msg);
+            ) {
+                Ok(hook) => {
+                    crate::logger::info("TYPING", "WH_KEYBOARD_LL typing sensor installed");
+                    let mut msg = MSG::default();
+                    while GetMessageW(&mut msg, None, 0, 0).into() {
+                        let _ = TranslateMessage(&msg);
+                        DispatchMessageW(&msg);
+                    }
+                    let _ = UnhookWindowsHookEx(hook);
                 }
-
-                let _ = UnhookWindowsHookEx(hook);
+                Err(err) => {
+                    crate::logger::warn(
+                        "TYPING",
+                        &format!("WH_KEYBOARD_LL failed ({err}); using GetAsyncKeyState fallback"),
+                    );
+                }
             }
         });
     });
+}
+
+/// Fallback poller using GetAsyncKeyState whenever WH_KEYBOARD_LL has not
+/// received events (e.g. UIPI / hook isolation). Zero overhead once hook fires.
+pub fn poll_fallback() {
+    if HOOK_SAW_KEY.load(Ordering::Relaxed) {
+        return;
+    }
+    let now = unsafe { GetTickCount64() };
+    for vk in 0x08usize..=0xFEusize {
+        // Skip mouse buttons and pure modifier duplicates
+        if matches!(vk, 0x01..=0x07 | 0xA0..=0xA5) {
+            continue;
+        }
+        let down = unsafe { (GetAsyncKeyState(vk as i32) as u16 & 0x8000) != 0 };
+        if down {
+            record_key_down(vk, now);
+        } else {
+            record_key_up(vk, now);
+        }
+    }
 }
 
 pub fn stop() {
