@@ -16,4 +16,4 @@ pub use fan_monitor::{FanMonitor, FanReadings};
 pub use hotkey::{GlobalHotkeys, HotkeyEvent};
 pub use keyboard_controller::KeyboardController;
 pub use osd::{OsdIcon, OsdMessage, OsdOverlay};
-pub use system_monitor::{SystemMonitor, SystemReadings};
+pub use system_monitor::{set_display_refresh_hz, SystemMonitor, SystemReadings};

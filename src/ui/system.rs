@@ -7,7 +7,12 @@ use crate::ui::{
 };
 use std::f32::consts::{PI, TAU};
 
-pub fn render(ui: &mut egui::Ui, state: &mut AppState, accent: ThemeAccent) {
+pub enum SystemAction {
+    SetRefreshRate(u32),
+}
+
+pub fn render(ui: &mut egui::Ui, state: &mut AppState, accent: ThemeAccent) -> Option<SystemAction> {
+    let mut action = None;
     let dt = ui.input(|i| i.stable_dt).clamp(0.0, 0.05);
     let airflow_speed = match state.power_mode {
         PowerMode::Quiet => 0.24_f32,
@@ -285,73 +290,216 @@ pub fn render(ui: &mut egui::Ui, state: &mut AppState, accent: ThemeAccent) {
             });
         });
 
-        // Right Column: 9 Tactical Hardware Toggle Switches with SVG icons
-        hud_panel(&mut cols[1], accent, false, |ui| {
-            hud_header(ui, accent, "IO //", "HARDWARE SWITCHES", Some("9 CHANNELS"));
+        // Right Column: 9 Tactical Hardware Toggle Switches + Display Refresh Rate
+        cols[1].vertical(|ui| {
+            hud_panel(ui, accent, false, |ui| {
+                hud_header(ui, accent, "IO //", "HARDWARE SWITCHES", Some("9 CHANNELS"));
 
-            let switches: [(egui::ImageSource<'static>, &str, &mut bool); 9] = [
-                (
-                    egui::include_image!("../../assets/beranda/win_lock.svg"),
-                    "Win Lock",
-                    &mut state.prefs.win_key_lock,
-                ),
-                (
-                    egui::include_image!("../../assets/beranda/swap_win_fn.svg"),
-                    "Swap Win-Fn",
-                    &mut state.prefs.swap_win_fn,
-                ),
-                (
-                    egui::include_image!("../../assets/beranda/fn_lock.svg"),
-                    "Fn Lock",
-                    &mut state.prefs.fn_key_lock,
-                ),
-                (
-                    egui::include_image!("../../assets/beranda/touchpad.svg"),
-                    "Touch Pad",
-                    &mut state.prefs.touchpad,
-                ),
-                (
-                    egui::include_image!("../../assets/beranda/camera.svg"),
-                    "Camera",
-                    &mut state.prefs.camera,
-                ),
-                (
-                    egui::include_image!("../../assets/beranda/airplane.svg"),
-                    "Airplane",
-                    &mut state.prefs.airplane,
-                ),
-                (
-                    egui::include_image!("../../assets/beranda/caps_lock.svg"),
-                    "Caps Lock",
-                    &mut state.prefs.caps_lock,
-                ),
-                (
-                    egui::include_image!("../../assets/beranda/num_lock.svg"),
-                    "Num Lock",
-                    &mut state.prefs.num_lock,
-                ),
-                (
-                    egui::include_image!("../../assets/beranda/scr_lock.svg"),
-                    "Scr Lock",
-                    &mut state.prefs.scr_lock,
-                ),
-            ];
+                let switches: [(egui::ImageSource<'static>, &str, &mut bool); 9] = [
+                    (
+                        egui::include_image!("../../assets/beranda/win_lock.svg"),
+                        "Win Lock",
+                        &mut state.prefs.win_key_lock,
+                    ),
+                    (
+                        egui::include_image!("../../assets/beranda/swap_win_fn.svg"),
+                        "Swap Win-Fn",
+                        &mut state.prefs.swap_win_fn,
+                    ),
+                    (
+                        egui::include_image!("../../assets/beranda/fn_lock.svg"),
+                        "Fn Lock",
+                        &mut state.prefs.fn_key_lock,
+                    ),
+                    (
+                        egui::include_image!("../../assets/beranda/touchpad.svg"),
+                        "Touch Pad",
+                        &mut state.prefs.touchpad,
+                    ),
+                    (
+                        egui::include_image!("../../assets/beranda/camera.svg"),
+                        "Camera",
+                        &mut state.prefs.camera,
+                    ),
+                    (
+                        egui::include_image!("../../assets/beranda/airplane.svg"),
+                        "Airplane",
+                        &mut state.prefs.airplane,
+                    ),
+                    (
+                        egui::include_image!("../../assets/beranda/caps_lock.svg"),
+                        "Caps Lock",
+                        &mut state.prefs.caps_lock,
+                    ),
+                    (
+                        egui::include_image!("../../assets/beranda/num_lock.svg"),
+                        "Num Lock",
+                        &mut state.prefs.num_lock,
+                    ),
+                    (
+                        egui::include_image!("../../assets/beranda/scr_lock.svg"),
+                        "Scr Lock",
+                        &mut state.prefs.scr_lock,
+                    ),
+                ];
 
-            let mut iter = switches.into_iter();
-            for row in 0..3 {
-                ui.columns(3, |rcols| {
-                    for col in rcols.iter_mut() {
-                        if let Some((icon, name, flag)) = iter.next() {
-                            tactical_switch(col, accent, icon, name, flag);
+                let mut iter = switches.into_iter();
+                for row in 0..3 {
+                    ui.columns(3, |rcols| {
+                        for col in rcols.iter_mut() {
+                            if let Some((icon, name, flag)) = iter.next() {
+                                tactical_switch(col, accent, icon, name, flag);
+                            }
                         }
+                    });
+                    if row < 2 {
+                        ui.add_space(8.0);
                     }
-                });
-                if row < 2 {
-                    ui.add_space(8.0);
                 }
-            }
+            });
+
+            ui.add_space(10.0);
+
+            // Display Refresh Rate Sensor & Switcher (60 Hz / 144 Hz)
+            hud_panel(ui, accent, false, |ui| {
+                let current_hz = state.display_refresh_hz;
+                hud_header(
+                    ui,
+                    accent,
+                    "DISP //",
+                    "REFRESH RATE",
+                    Some(&format!("ACTIVE {} HZ", current_hz)),
+                );
+
+                ui.horizontal(|ui| {
+                    ui.vertical(|ui| {
+                        ui.label(
+                            RichText::new("CURRENT RATE")
+                                .monospace()
+                                .size(9.5)
+                                .color(TEXT_MID),
+                        );
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new(format!("{current_hz}"))
+                                    .font(display_font(26.0))
+                                    .strong()
+                                    .color(TEXT_HI),
+                            );
+                            ui.label(
+                                RichText::new("HZ")
+                                    .font(display_font(12.0))
+                                    .strong()
+                                    .color(accent.main),
+                            );
+                        });
+                    });
+
+                    ui.add_space(14.0);
+
+                    ui.columns(2, |hcols| {
+                        if refresh_rate_button(
+                            &mut hcols[0],
+                            accent,
+                            60,
+                            "POWER SAVER",
+                            current_hz == 60,
+                        ) {
+                            action = Some(SystemAction::SetRefreshRate(60));
+                        }
+                        if refresh_rate_button(
+                            &mut hcols[1],
+                            accent,
+                            144,
+                            "SMOOTH GAMING",
+                            current_hz == 144,
+                        ) {
+                            action = Some(SystemAction::SetRefreshRate(144));
+                        }
+                    });
+                });
+            });
         });
     });
+
+    ui.add_space(10.0);
+
+    // ROW 4: Extended dGPU Thermal Sensors (HWiNFO-style: Core, VRAM Junction, Hot Spot, Limit)
+    hud_panel(ui, accent, false, |ui| {
+        let badge = if gpu_is_active && state.gpu_core_temp_f.is_some() {
+            "RTX 2050 // NVAPI LIVE"
+        } else if gpu_is_active {
+            "RTX 2050 // PROBING"
+        } else {
+            "RTX 2050 // SUSPENDED"
+        };
+        hud_header(ui, accent, "THM //", "GPU THERMAL SENSORS", Some(badge));
+
+        let limit_c = state.gpu_thermal_limit_f.unwrap_or(87.0).max(60.0);
+        let core_c = if gpu_is_active {
+            state.gpu_core_temp_f.or_else(|| {
+                (state.gpu_temp_c > 0).then_some(state.gpu_temp_c as f32)
+            })
+        } else {
+            None
+        };
+        let vram_c = if gpu_is_active {
+            state.gpu_vram_temp_f
+        } else {
+            None
+        };
+        let hotspot_c = if gpu_is_active {
+            state.gpu_hotspot_temp_f
+        } else {
+            None
+        };
+        let thermal_limit = if gpu_is_active {
+            state.gpu_thermal_limit_f
+        } else {
+            None
+        };
+
+        ui.columns(4, |cols| {
+            thermal_sensor_tile(
+                &mut cols[0],
+                "GPU TEMPERATURE",
+                "CORE DIE",
+                core_c,
+                limit_c,
+                false,
+                EMERALD,
+            );
+            thermal_sensor_tile(
+                &mut cols[1],
+                "VRAM JUNCTION",
+                "MEMORY TEMP",
+                vram_c,
+                limit_c,
+                false,
+                CYBER_ICE,
+            );
+            thermal_sensor_tile(
+                &mut cols[2],
+                "GPU HOT SPOT",
+                "PEAK SENSOR",
+                hotspot_c,
+                limit_c,
+                false,
+                AMBER,
+            );
+            thermal_sensor_tile(
+                &mut cols[3],
+                "THERMAL LIMIT",
+                "THROTTLE CAP",
+                thermal_limit,
+                100.0,
+                true,
+                accent.main,
+            );
+        });
+    });
+
+    action
 }
 
 fn floating_telemetry(
@@ -725,4 +873,132 @@ fn tactical_switch(
     if resp.clicked() {
         *active = !*active;
     }
+}
+
+fn thermal_sensor_tile(
+    ui: &mut egui::Ui,
+    title: &str,
+    subtitle: &str,
+    temp_c: Option<f32>,
+    max_c: f32,
+    is_limit: bool,
+    base_color: Color32,
+) {
+    let w = ui.available_width();
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(w, 78.0), egui::Sense::hover());
+    let p = ui.painter();
+
+    let accent_col = match temp_c {
+        Some(t) if !is_limit && t >= 82.0 => Color32::from_rgb(255, 82, 82),
+        Some(t) if !is_limit && t >= 70.0 => AMBER,
+        Some(_) => base_color,
+        None => BORDER_DIM,
+    };
+
+    p.rect(
+        rect,
+        6.0,
+        BG_PANEL_ALT,
+        Stroke::new(1.0_f32, BORDER_DIM),
+        egui::StrokeKind::Inside,
+    );
+
+    // Top-left accent pip
+    p.circle_filled(Pos2::new(rect.min.x + 12.0, rect.min.y + 15.0), 3.0, accent_col);
+
+    // Title
+    p.text(
+        Pos2::new(rect.min.x + 21.0, rect.min.y + 15.0),
+        egui::Align2::LEFT_CENTER,
+        title,
+        FontId::monospace(9.5),
+        TEXT_MID,
+    );
+
+    // Value
+    let val_text = match temp_c {
+        Some(t) => format!("{t:.1}°C"),
+        None => "--.-°C".to_owned(),
+    };
+    p.text(
+        Pos2::new(rect.min.x + 12.0, rect.min.y + 42.0),
+        egui::Align2::LEFT_CENTER,
+        val_text,
+        display_font(24.0),
+        if temp_c.is_some() { TEXT_HI } else { TEXT_MID },
+    );
+
+    // Subtitle (right-aligned next to value)
+    p.text(
+        Pos2::new(rect.max.x - 10.0, rect.min.y + 44.0),
+        egui::Align2::RIGHT_CENTER,
+        subtitle,
+        FontId::monospace(8.5),
+        accent_col,
+    );
+
+    // Thermal bar at bottom
+    let bar_rect = Rect::from_min_max(
+        Pos2::new(rect.min.x + 12.0, rect.max.y - 13.0),
+        Pos2::new(rect.max.x - 12.0, rect.max.y - 8.0),
+    );
+    p.rect_filled(bar_rect, 2.0, Color32::from_rgb(18, 21, 29));
+    if let Some(t) = temp_c {
+        let ratio = (t / max_c.max(1.0)).clamp(0.0, 1.0);
+        let fill_w = bar_rect.width() * ratio;
+        if fill_w > 1.0 {
+            let fill_rect = Rect::from_min_size(bar_rect.min, Vec2::new(fill_w, bar_rect.height()));
+            p.rect_filled(fill_rect, 2.0, accent_col);
+        }
+    }
+}
+
+fn refresh_rate_button(
+    ui: &mut egui::Ui,
+    accent: ThemeAccent,
+    hz: u32,
+    subtitle: &str,
+    active: bool,
+) -> bool {
+    let w = ui.available_width();
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 48.0), egui::Sense::click());
+    let p = ui.painter();
+
+    let fill = if active {
+        accent.dim
+    } else if resp.hovered() {
+        Color32::from_rgb(28, 32, 43)
+    } else {
+        BG_PANEL_ALT
+    };
+    let border = if active {
+        Stroke::new(1.3_f32, accent.main)
+    } else if resp.hovered() {
+        Stroke::new(1.0_f32, BORDER_BRIGHT)
+    } else {
+        Stroke::new(1.0_f32, BORDER_DIM)
+    };
+
+    p.rect(rect, 6.0, fill, border, egui::StrokeKind::Inside);
+    p.circle_filled(
+        Pos2::new(rect.max.x - 10.0, rect.min.y + 10.0),
+        3.0,
+        if active { accent.main } else { BORDER_DIM },
+    );
+    p.text(
+        Pos2::new(rect.min.x + 12.0, rect.min.y + 18.0),
+        egui::Align2::LEFT_CENTER,
+        format!("{hz} HZ"),
+        display_font(15.0),
+        if active { TEXT_HI } else { TEXT_MID },
+    );
+    p.text(
+        Pos2::new(rect.min.x + 12.0, rect.max.y - 12.0),
+        egui::Align2::LEFT_CENTER,
+        subtitle,
+        FontId::monospace(8.5),
+        if active { accent.main } else { TEXT_MID },
+    );
+
+    resp.clicked()
 }

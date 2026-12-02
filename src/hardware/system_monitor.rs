@@ -23,6 +23,14 @@ pub struct LockKeyStates {
     pub scr_lock: bool,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct GpuThermalReadings {
+    pub core_temp_c: Option<f32>,
+    pub memory_junction_c: Option<f32>,
+    pub hot_spot_c: Option<f32>,
+    pub thermal_limit_c: Option<f32>,
+}
+
 #[derive(Debug, Clone)]
 pub struct SystemReadings {
     pub cpu_clock_mhz: Option<u32>,
@@ -31,11 +39,13 @@ pub struct SystemReadings {
     pub gpu_clock_mhz: Option<u32>,
     pub gpu_temp_c: Option<u32>,
     pub gpu_usage_pct: Option<u32>,
+    pub gpu_thermals: GpuThermalReadings,
     pub mem_usage_pct: u32,
     pub mem_total_gb: u32,
     pub drives: Vec<DriveReading>,
     pub battery: BatteryReadings,
     pub lock_keys: LockKeyStates,
+    pub display_refresh_hz: Option<u32>,
 }
 
 pub struct SystemMonitor {
@@ -72,33 +82,63 @@ fn monitor_system(sender: mpsc::Sender<SystemReadings>) {
     let mut cpu_times = CpuTimesSampler::new();
     let cpu_dll = CpuSpeedDll::load();
     let gpu_dll = NvGpuDll::load();
+    let mut nvapi_thermal: Option<NvApiThermal> = None;
 
     loop {
         let cpu_clock_mhz = cpu_dll.as_ref().and_then(|d| d.read_clock_mhz());
         let cpu_usage_pct = cpu_times.sample_usage_pct();
 
-        let (gpu_active, gpu_clock_mhz, gpu_temp_c, gpu_usage_pct) = match &gpu_dll {
+        let (mut gpu_active, gpu_clock_mhz, gpu_temp_c, gpu_usage_pct) = match &gpu_dll {
             Some(gpu) => gpu.sample(),
             None => (false, None, None, None),
+        };
+
+        // Only poll nvapi64.dll when dGPU is awake (or if NVGPU_DLL is unavailable),
+        // so we never wake a sleeping Optimus dGPU on battery.
+        let gpu_thermals = if gpu_active || gpu_dll.is_none() {
+            if nvapi_thermal.is_none() {
+                nvapi_thermal = NvApiThermal::load();
+            }
+            if let Some(nv) = &nvapi_thermal {
+                match nv.sample() {
+                    Some(t) => {
+                        if gpu_dll.is_none() && t.core_temp_c.is_some() {
+                            gpu_active = true;
+                        }
+                        t
+                    }
+                    None => {
+                        nvapi_thermal = None;
+                        GpuThermalReadings::default()
+                    }
+                }
+            } else {
+                GpuThermalReadings::default()
+            }
+        } else {
+            GpuThermalReadings::default()
         };
 
         let (mem_usage_pct, mem_total_gb) = read_memory_status();
         let drives = read_drives();
         let battery = read_battery_status();
         let lock_keys = read_lock_keys();
+        let display_refresh_hz = read_display_refresh_hz();
 
         let readings = SystemReadings {
             cpu_clock_mhz,
             cpu_usage_pct,
             gpu_active,
             gpu_clock_mhz,
-            gpu_temp_c,
+            gpu_temp_c: gpu_temp_c.or_else(|| gpu_thermals.core_temp_c.map(|t| t.round() as u32)),
             gpu_usage_pct,
+            gpu_thermals,
             mem_usage_pct,
             mem_total_gb,
             drives,
             battery,
             lock_keys,
+            display_refresh_hz,
         };
 
         if sender.send(readings).is_err() {
@@ -341,6 +381,71 @@ fn read_lock_keys() -> LockKeyStates {
     }
 }
 
+#[cfg(windows)]
+pub fn read_display_refresh_hz() -> Option<u32> {
+    use windows::Win32::Graphics::Gdi::{EnumDisplaySettingsW, DEVMODEW, ENUM_CURRENT_SETTINGS};
+
+    let mut dm = DEVMODEW {
+        dmSize: std::mem::size_of::<DEVMODEW>() as u16,
+        ..Default::default()
+    };
+    let ok = unsafe { EnumDisplaySettingsW(None, ENUM_CURRENT_SETTINGS, &mut dm) }.as_bool();
+    if ok && dm.dmDisplayFrequency > 1 {
+        Some(dm.dmDisplayFrequency)
+    } else {
+        None
+    }
+}
+
+#[cfg(not(windows))]
+pub fn read_display_refresh_hz() -> Option<u32> {
+    None
+}
+
+#[cfg(windows)]
+pub fn set_display_refresh_hz(target_hz: u32) -> Result<u32, String> {
+    use windows::Win32::Graphics::Gdi::{
+        ChangeDisplaySettingsW, EnumDisplaySettingsW, CDS_TEST, CDS_UPDATEREGISTRY, DEVMODEW,
+        DISP_CHANGE_SUCCESSFUL, DM_DISPLAYFREQUENCY, ENUM_CURRENT_SETTINGS,
+    };
+
+    let mut dm = DEVMODEW {
+        dmSize: std::mem::size_of::<DEVMODEW>() as u16,
+        ..Default::default()
+    };
+    if !unsafe { EnumDisplaySettingsW(None, ENUM_CURRENT_SETTINGS, &mut dm) }.as_bool() {
+        return Err("EnumDisplaySettingsW failed".to_owned());
+    }
+    if dm.dmDisplayFrequency == target_hz {
+        return Ok(target_hz);
+    }
+
+    dm.dmDisplayFrequency = target_hz;
+    dm.dmFields = DM_DISPLAYFREQUENCY;
+
+    let test = unsafe { ChangeDisplaySettingsW(Some(&dm), CDS_TEST) };
+    if test != DISP_CHANGE_SUCCESSFUL {
+        let msg = format!("Mode {target_hz} Hz unsupported (code {})", test.0);
+        crate::logger::warn("DISPLAY", &msg);
+        return Err(msg);
+    }
+
+    let res = unsafe { ChangeDisplaySettingsW(Some(&dm), CDS_UPDATEREGISTRY) };
+    if res != DISP_CHANGE_SUCCESSFUL {
+        let msg = format!("Failed to apply {target_hz} Hz (code {})", res.0);
+        crate::logger::warn("DISPLAY", &msg);
+        return Err(msg);
+    }
+
+    crate::logger::info("DISPLAY", &format!("Refresh rate switched to {target_hz} Hz"));
+    Ok(target_hz)
+}
+
+#[cfg(not(windows))]
+pub fn set_display_refresh_hz(target_hz: u32) -> Result<u32, String> {
+    Ok(target_hz)
+}
+
 // -----------------------------------------------------------------------------
 // OEM DLL Loaders: GetCurrentCpuSpeed.dll & NVGPU_DLL.dll (Read-Only)
 // -----------------------------------------------------------------------------
@@ -540,6 +645,203 @@ impl Drop for NvGpuDll {
         if let Some(close) = self.close_api {
             unsafe {
                 let _ = close();
+            }
+        }
+        if !self.module.is_null() {
+            unsafe {
+                FreeLibrary(self.module);
+            }
+        }
+    }
+}
+
+// -----------------------------------------------------------------------------
+// Direct NVAPI (nvapi64.dll) Extended GPU Thermal Sensors
+// Reads GPU Core, VRAM Memory Junction, GPU Hot Spot, and GPU Thermal Limit.
+// -----------------------------------------------------------------------------
+
+#[cfg(windows)]
+struct NvApiThermal {
+    module: *mut std::ffi::c_void,
+    gpu_handle: *mut std::ffi::c_void,
+    sensor_mask: u32,
+    get_sensors: unsafe extern "C" fn(*mut std::ffi::c_void, *mut u8) -> i32,
+    get_policy_status: Option<unsafe extern "C" fn(*mut std::ffi::c_void, *mut u8) -> i32>,
+    unload: Option<unsafe extern "C" fn() -> i32>,
+}
+
+#[cfg(windows)]
+impl NvApiThermal {
+    const ID_INITIALIZE: u32 = 0x0150_E828;
+    const ID_UNLOAD: u32 = 0xD22B_DD7E;
+    const ID_ENUM_PHYSICAL_GPUS: u32 = 0xE5AC_921F;
+    const ID_THERMAL_GET_SENSORS: u32 = 0x65FE_3AAD;
+    const ID_THERMAL_POLICIES_GET_STATUS: u32 = 0xE9C4_25A1;
+
+    const SENSORS_V2_SIZE: usize = 168; // version(4) + mask(4) + reserved(32) + temps[32](128)
+    const POLICY_STATUS_V2_SIZE: usize = 56; // version(4) + count(4) + entries[4](48)
+
+    fn load() -> Option<Self> {
+        use std::ffi::c_void;
+        use std::os::windows::ffi::OsStrExt;
+
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn LoadLibraryW(file_name: *const u16) -> *mut c_void;
+            fn GetProcAddress(module: *mut c_void, name: *const u8) -> *mut c_void;
+            fn FreeLibrary(module: *mut c_void) -> i32;
+        }
+
+        let wide: Vec<u16> = std::ffi::OsStr::new("nvapi64.dll")
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+
+        unsafe {
+            let module = LoadLibraryW(wide.as_ptr());
+            if module.is_null() {
+                return None;
+            }
+
+            let sym_qi = GetProcAddress(module, b"nvapi_QueryInterface\0".as_ptr());
+            if sym_qi.is_null() {
+                FreeLibrary(module);
+                return None;
+            }
+            let query: unsafe extern "C" fn(u32) -> *mut c_void = std::mem::transmute(sym_qi);
+
+            let p_init = query(Self::ID_INITIALIZE);
+            let p_enum = query(Self::ID_ENUM_PHYSICAL_GPUS);
+            let p_sens = query(Self::ID_THERMAL_GET_SENSORS);
+            let p_pol = query(Self::ID_THERMAL_POLICIES_GET_STATUS);
+            let p_unload = query(Self::ID_UNLOAD);
+
+            if p_init.is_null() || p_enum.is_null() || p_sens.is_null() {
+                FreeLibrary(module);
+                return None;
+            }
+
+            let init: unsafe extern "C" fn() -> i32 = std::mem::transmute(p_init);
+            if init() != 0 {
+                FreeLibrary(module);
+                return None;
+            }
+
+            let enum_gpus: unsafe extern "C" fn(*mut *mut c_void, *mut u32) -> i32 =
+                std::mem::transmute(p_enum);
+            let mut handles = [std::ptr::null_mut::<c_void>(); 64];
+            let mut count = 0_u32;
+            if enum_gpus(handles.as_mut_ptr(), &mut count) != 0 || count == 0 {
+                if !p_unload.is_null() {
+                    let unload: unsafe extern "C" fn() -> i32 = std::mem::transmute(p_unload);
+                    let _ = unload();
+                }
+                FreeLibrary(module);
+                return None;
+            }
+
+            let gpu_handle = handles[0];
+            let get_sensors: unsafe extern "C" fn(*mut c_void, *mut u8) -> i32 =
+                std::mem::transmute(p_sens);
+
+            // Discover supported sensor bitmask once (RTX 2050 exposes bits 0..=9 -> 0x3FF)
+            let mut sensor_mask = 0_u32;
+            let version = (2_u32 << 16) | (Self::SENSORS_V2_SIZE as u32);
+            for bit in 0..32_u32 {
+                let mut buf = [0_u8; Self::SENSORS_V2_SIZE];
+                buf[0..4].copy_from_slice(&version.to_le_bytes());
+                buf[4..8].copy_from_slice(&(1_u32 << bit).to_le_bytes());
+                if get_sensors(gpu_handle, buf.as_mut_ptr()) == 0 {
+                    sensor_mask |= 1_u32 << bit;
+                }
+            }
+
+            if sensor_mask == 0 {
+                if !p_unload.is_null() {
+                    let unload: unsafe extern "C" fn() -> i32 = std::mem::transmute(p_unload);
+                    let _ = unload();
+                }
+                FreeLibrary(module);
+                return None;
+            }
+
+            crate::logger::info(
+                "NVAPI",
+                &format!("Connected nvapi64.dll thermal sensors (mask=0x{sensor_mask:X})"),
+            );
+
+            Some(Self {
+                module,
+                gpu_handle,
+                sensor_mask,
+                get_sensors,
+                get_policy_status: (!p_pol.is_null()).then(|| std::mem::transmute(p_pol)),
+                unload: (!p_unload.is_null()).then(|| std::mem::transmute(p_unload)),
+            })
+        }
+    }
+
+    fn sample(&self) -> Option<GpuThermalReadings> {
+        let mut buf = [0_u8; Self::SENSORS_V2_SIZE];
+        let version = (2_u32 << 16) | (Self::SENSORS_V2_SIZE as u32);
+        buf[0..4].copy_from_slice(&version.to_le_bytes());
+        buf[4..8].copy_from_slice(&self.sensor_mask.to_le_bytes());
+
+        let rc = unsafe { (self.get_sensors)(self.gpu_handle, buf.as_mut_ptr()) };
+        if rc != 0 {
+            return None;
+        }
+
+        // Temps start at byte offset 40 (after version[4] + mask[4] + reserved[32]).
+        // Fixed-point Q24.8 signed integers (degrees C = raw / 256.0).
+        let read_temp = |idx: usize| -> Option<f32> {
+            let off = 40 + idx * 4;
+            let raw = i32::from_le_bytes(buf[off..off + 4].try_into().ok()?);
+            if raw == 0 {
+                return None;
+            }
+            let c = raw as f32 / 256.0;
+            (c > 0.0 && c < 130.0).then_some(c)
+        };
+
+        let core_temp_c = read_temp(0);
+        let hot_spot_c = read_temp(1);
+        let memory_junction_c = read_temp(9);
+
+        let thermal_limit_c = self.get_policy_status.and_then(|get_pol| {
+            let mut pb = [0_u8; Self::POLICY_STATUS_V2_SIZE];
+            let pver = (2_u32 << 16) | (Self::POLICY_STATUS_V2_SIZE as u32);
+            pb[0..4].copy_from_slice(&pver.to_le_bytes());
+            if unsafe { get_pol(self.gpu_handle, pb.as_mut_ptr()) } == 0 {
+                let count = u32::from_le_bytes(pb[4..8].try_into().ok()?);
+                if count > 0 {
+                    let raw = i32::from_le_bytes(pb[12..16].try_into().ok()?);
+                    let c = raw as f32 / 256.0;
+                    return (c > 40.0 && c < 130.0).then_some(c);
+                }
+            }
+            None
+        });
+
+        Some(GpuThermalReadings {
+            core_temp_c,
+            memory_junction_c,
+            hot_spot_c,
+            thermal_limit_c,
+        })
+    }
+}
+
+#[cfg(windows)]
+impl Drop for NvApiThermal {
+    fn drop(&mut self) {
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn FreeLibrary(module: *mut std::ffi::c_void) -> i32;
+        }
+        if let Some(unload) = self.unload {
+            unsafe {
+                let _ = unload();
             }
         }
         if !self.module.is_null() {

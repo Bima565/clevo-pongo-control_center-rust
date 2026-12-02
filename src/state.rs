@@ -185,6 +185,10 @@ pub struct AppState {
     pub gpu_clock_mhz: u32,
     pub gpu_temp_c: u32,
     pub gpu_usage_pct: u32,
+    pub gpu_core_temp_f: Option<f32>,
+    pub gpu_vram_temp_f: Option<f32>,
+    pub gpu_hotspot_temp_f: Option<f32>,
+    pub gpu_thermal_limit_f: Option<f32>,
     pub cpu_fan_rpm: Option<u32>,
     pub cpu_fan_pct: Option<u32>,
     pub gpu_fan_rpm: Option<u32>,
@@ -196,6 +200,7 @@ pub struct AppState {
     pub mem_total_gb: u32,
     pub drives: Vec<StorageDrive>,
     pub blue_light_filter: u8,
+    pub display_refresh_hz: u32,
     pub prefs: PreferencesState,
 
     // LED Keyboard tab
@@ -222,6 +227,10 @@ impl Default for AppState {
             gpu_clock_mhz: 0,
             gpu_temp_c: 0,
             gpu_usage_pct: 0,
+            gpu_core_temp_f: None,
+            gpu_vram_temp_f: None,
+            gpu_hotspot_temp_f: None,
+            gpu_thermal_limit_f: None,
             cpu_fan_rpm: None,
             cpu_fan_pct: None,
             gpu_fan_rpm: None,
@@ -249,6 +258,7 @@ impl Default for AppState {
                 },
             ],
             blue_light_filter: 0,
+            display_refresh_hz: 144,
             prefs: PreferencesState {
                 win_key_lock: false,
                 swap_win_fn: false,

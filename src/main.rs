@@ -499,7 +499,15 @@ impl eframe::App for PongoControlCenter {
                 paint_hud_grid(ui.painter(), ui.max_rect());
 
                 egui::ScrollArea::vertical().show(ui, |ui| match self.state.active_tab {
-                    ActiveTab::System => ui::system::render(ui, &mut self.state, accent),
+                    ActiveTab::System => {
+                        if let Some(ui::system::SystemAction::SetRefreshRate(hz)) =
+                            ui::system::render(ui, &mut self.state, accent)
+                        {
+                            if let Ok(applied) = hardware::set_display_refresh_hz(hz) {
+                                self.state.display_refresh_hz = applied;
+                            }
+                        }
+                    }
                     ActiveTab::KeyboardLed => {
                         let actions = ui::keyboard::render(ui, &mut self.state, accent);
                         for action in actions {
@@ -622,6 +630,17 @@ fn apply_system_readings(state: &mut AppState, sys: SystemReadings) {
     } else if !sys.gpu_active {
         state.gpu_usage_pct = 0;
     }
+    if sys.gpu_active {
+        state.gpu_core_temp_f = sys.gpu_thermals.core_temp_c;
+        state.gpu_vram_temp_f = sys.gpu_thermals.memory_junction_c;
+        state.gpu_hotspot_temp_f = sys.gpu_thermals.hot_spot_c;
+        state.gpu_thermal_limit_f = sys.gpu_thermals.thermal_limit_c;
+    } else {
+        state.gpu_core_temp_f = None;
+        state.gpu_vram_temp_f = None;
+        state.gpu_hotspot_temp_f = None;
+        state.gpu_thermal_limit_f = None;
+    }
     state.mem_usage_pct = sys.mem_usage_pct;
     state.mem_total_gb = sys.mem_total_gb;
     if !sys.drives.is_empty() {
@@ -643,6 +662,9 @@ fn apply_system_readings(state: &mut AppState, sys: SystemReadings) {
     state.prefs.caps_lock = sys.lock_keys.caps_lock;
     state.prefs.num_lock = sys.lock_keys.num_lock;
     state.prefs.scr_lock = sys.lock_keys.scr_lock;
+    if let Some(hz) = sys.display_refresh_hz {
+        state.display_refresh_hz = hz;
+    }
 }
 
 fn main() -> eframe::Result {
