@@ -635,11 +635,15 @@ fn apply_system_readings(state: &mut AppState, sys: SystemReadings) {
         state.gpu_vram_temp_f = sys.gpu_thermals.memory_junction_c;
         state.gpu_hotspot_temp_f = sys.gpu_thermals.hot_spot_c;
         state.gpu_thermal_limit_f = sys.gpu_thermals.thermal_limit_c;
+        state.gpu_vram_used_mb = sys.gpu_vram.used_mb;
+        state.gpu_vram_total_mb = sys.gpu_vram.total_mb;
     } else {
         state.gpu_core_temp_f = None;
         state.gpu_vram_temp_f = None;
         state.gpu_hotspot_temp_f = None;
         state.gpu_thermal_limit_f = None;
+        state.gpu_vram_used_mb = None;
+        state.gpu_vram_total_mb = None;
     }
     state.mem_usage_pct = sys.mem_usage_pct;
     state.mem_total_gb = sys.mem_total_gb;

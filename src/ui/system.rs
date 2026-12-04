@@ -4,7 +4,7 @@ use std::f32::consts::TAU;
 use crate::state::AppState;
 use crate::ui::components::system::{
     fan_matrix_panel, hardware_switches_panel, power_mode_strip, refresh_rate_panel, resources_panel,
-    telemetry_hud, thermal_sensors_panel,
+    telemetry_hud, thermal_sensors_panel, vram_usage_panel,
 };
 use crate::ui::components::system::telemetry::airflow_speed;
 use crate::ui::ThemeAccent;
@@ -29,6 +29,8 @@ pub fn render(ui: &mut egui::Ui, state: &mut AppState, accent: ThemeAccent) -> O
             fan_matrix_panel(ui, state, accent);
             ui.add_space(8.0);
             resources_panel(ui, state, accent);
+            ui.add_space(8.0);
+            vram_usage_panel(ui, state, accent);
         });
 
         cols[1].vertical(|ui| {

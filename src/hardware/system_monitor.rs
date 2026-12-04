@@ -31,6 +31,12 @@ pub struct GpuThermalReadings {
     pub thermal_limit_c: Option<f32>,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct GpuVramReadings {
+    pub used_mb: Option<u32>,
+    pub total_mb: Option<u32>,
+}
+
 #[derive(Debug, Clone)]
 pub struct SystemReadings {
     pub cpu_clock_mhz: Option<u32>,
@@ -40,6 +46,7 @@ pub struct SystemReadings {
     pub gpu_temp_c: Option<u32>,
     pub gpu_usage_pct: Option<u32>,
     pub gpu_thermals: GpuThermalReadings,
+    pub gpu_vram: GpuVramReadings,
     pub mem_usage_pct: u32,
     pub mem_total_gb: u32,
     pub drives: Vec<DriveReading>,
@@ -95,28 +102,28 @@ fn monitor_system(sender: mpsc::Sender<SystemReadings>) {
 
         // Only poll nvapi64.dll when dGPU is awake (or if NVGPU_DLL is unavailable),
         // so we never wake a sleeping Optimus dGPU on battery.
-        let gpu_thermals = if gpu_active || gpu_dll.is_none() {
+        let (gpu_thermals, gpu_vram) = if gpu_active || gpu_dll.is_none() {
             if nvapi_thermal.is_none() {
                 nvapi_thermal = NvApiThermal::load();
             }
             if let Some(nv) = &nvapi_thermal {
                 match nv.sample() {
-                    Some(t) => {
+                    Some((t, vram)) => {
                         if gpu_dll.is_none() && t.core_temp_c.is_some() {
                             gpu_active = true;
                         }
-                        t
+                        (t, vram)
                     }
                     None => {
                         nvapi_thermal = None;
-                        GpuThermalReadings::default()
+                        (GpuThermalReadings::default(), GpuVramReadings::default())
                     }
                 }
             } else {
-                GpuThermalReadings::default()
+                (GpuThermalReadings::default(), GpuVramReadings::default())
             }
         } else {
-            GpuThermalReadings::default()
+            (GpuThermalReadings::default(), GpuVramReadings::default())
         };
 
         let (mem_usage_pct, mem_total_gb) = read_memory_status();
@@ -133,6 +140,7 @@ fn monitor_system(sender: mpsc::Sender<SystemReadings>) {
             gpu_temp_c: gpu_temp_c.or_else(|| gpu_thermals.core_temp_c.map(|t| t.round() as u32)),
             gpu_usage_pct,
             gpu_thermals,
+            gpu_vram,
             mem_usage_pct,
             mem_total_gb,
             drives,
@@ -667,6 +675,7 @@ struct NvApiThermal {
     sensor_mask: u32,
     get_sensors: unsafe extern "C" fn(*mut std::ffi::c_void, *mut u8) -> i32,
     get_policy_status: Option<unsafe extern "C" fn(*mut std::ffi::c_void, *mut u8) -> i32>,
+    get_memory_info: Option<unsafe extern "C" fn(*mut std::ffi::c_void, *mut u8) -> i32>,
     unload: Option<unsafe extern "C" fn() -> i32>,
 }
 
@@ -677,9 +686,11 @@ impl NvApiThermal {
     const ID_ENUM_PHYSICAL_GPUS: u32 = 0xE5AC_921F;
     const ID_THERMAL_GET_SENSORS: u32 = 0x65FE_3AAD;
     const ID_THERMAL_POLICIES_GET_STATUS: u32 = 0xE9C4_25A1;
+    const ID_MEMORY_GET_INFO: u32 = 0x774AA982;
 
     const SENSORS_V2_SIZE: usize = 168; // version(4) + mask(4) + reserved(32) + temps[32](128)
     const POLICY_STATUS_V2_SIZE: usize = 56; // version(4) + count(4) + entries[4](48)
+    const MEMORY_INFO_V2_SIZE: usize = 64; // NV_DISPLAY_DRIVER_MEMORY_INFO_V2
 
     fn load() -> Option<Self> {
         use std::ffi::c_void;
@@ -714,6 +725,7 @@ impl NvApiThermal {
             let p_enum = query(Self::ID_ENUM_PHYSICAL_GPUS);
             let p_sens = query(Self::ID_THERMAL_GET_SENSORS);
             let p_pol = query(Self::ID_THERMAL_POLICIES_GET_STATUS);
+            let p_mem = query(Self::ID_MEMORY_GET_INFO);
             let p_unload = query(Self::ID_UNLOAD);
 
             if p_init.is_null() || p_enum.is_null() || p_sens.is_null() {
@@ -776,12 +788,13 @@ impl NvApiThermal {
                 sensor_mask,
                 get_sensors,
                 get_policy_status: (!p_pol.is_null()).then(|| std::mem::transmute(p_pol)),
+                get_memory_info: (!p_mem.is_null()).then(|| std::mem::transmute(p_mem)),
                 unload: (!p_unload.is_null()).then(|| std::mem::transmute(p_unload)),
             })
         }
     }
 
-    fn sample(&self) -> Option<GpuThermalReadings> {
+    fn sample(&self) -> Option<(GpuThermalReadings, GpuVramReadings)> {
         let mut buf = [0_u8; Self::SENSORS_V2_SIZE];
         let version = (2_u32 << 16) | (Self::SENSORS_V2_SIZE as u32);
         buf[0..4].copy_from_slice(&version.to_le_bytes());
@@ -823,12 +836,50 @@ impl NvApiThermal {
             None
         });
 
-        Some(GpuThermalReadings {
-            core_temp_c,
-            memory_junction_c,
-            hot_spot_c,
-            thermal_limit_c,
+        let gpu_vram = self.sample_vram();
+
+        Some((
+            GpuThermalReadings {
+                core_temp_c,
+                memory_junction_c,
+                hot_spot_c,
+                thermal_limit_c,
+            },
+            gpu_vram,
+        ))
+    }
+
+    fn sample_vram(&self) -> GpuVramReadings {
+        let Some(get_mem) = self.get_memory_info else {
+            return GpuVramReadings::default();
+        };
+
+        // NV_DISPLAY_DRIVER_MEMORY_INFO_V2 (64 bytes):
+        // u32 version; u32 dedicatedVideoMemory; u32 availableDedicatedVideoMemory;
+        // u32 systemVideoMemory; u32 sharedSystemMemory; u32 curAvailableDedicatedVideoMemory;
+        // u32 dedicatedVideoMemoryEvictionsSize; u32 dedicatedVideoMemoryEvictionCount;
+        // u32 dedicatedVideoMemoryPromotionsSize; u32 dedicatedVideoMemoryPromotionCount;
+        let mut mbuf = [0_u8; Self::MEMORY_INFO_V2_SIZE];
+        let mver = (2_u32 << 16) | (Self::MEMORY_INFO_V2_SIZE as u32);
+        mbuf[0..4].copy_from_slice(&mver.to_le_bytes());
+
+        let rc = unsafe { get_mem(self.gpu_handle, mbuf.as_mut_ptr()) };
+        if rc != 0 {
+            return GpuVramReadings::default();
+        }
+
+        let total_kb = u32::from_le_bytes(mbuf[4..8].try_into().unwrap_or([0; 4]));
+        let cur_avail_kb = u32::from_le_bytes(mbuf[20..24].try_into().unwrap_or([0; 4]));
+        if total_kb == 0 {
+            return GpuVramReadings::default();
+        }
+
+        let used_kb = total_kb.saturating_sub(cur_avail_kb);
+        Some(GpuVramReadings {
+            used_mb: Some((used_kb as f64 / 1024.0).round() as u32),
+            total_mb: Some((total_kb as f64 / 1024.0).round() as u32),
         })
+        .unwrap_or_default()
     }
 }
 
