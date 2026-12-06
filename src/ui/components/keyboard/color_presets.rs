@@ -77,11 +77,26 @@ fn fine_picker_row(ui: &mut egui::Ui, state: &mut AppState, actions: &mut Vec<Ke
             actions.push(KeyboardAction::ApplyStatic(state.keyboard.color));
         }
         ui.add_space(12.0);
-        ui.checkbox(
-            &mut state.keyboard.override_boot_effect,
-            RichText::new("Override Boot Effect")
-                .size(12.0)
-                .color(TEXT_HI),
-        );
+        let hint = if state.keyboard.override_boot_effect {
+            "Saved to firmware boot slot"
+        } else {
+            "Live only — not saved for boot"
+        };
+        let changed_boot_effect = ui
+            .checkbox(
+                &mut state.keyboard.override_boot_effect,
+                RichText::new("Override Boot Effect")
+                    .size(12.0)
+                    .color(TEXT_HI),
+            )
+            .on_hover_text(hint)
+            .changed();
+        ui.label(RichText::new(hint).monospace().size(8.5).color(TEXT_MID));
+
+        if changed_boot_effect {
+            actions.push(KeyboardAction::BootOverrideChanged(
+                state.keyboard.override_boot_effect,
+            ));
+        }
     });
 }

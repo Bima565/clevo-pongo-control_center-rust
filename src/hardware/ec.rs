@@ -67,6 +67,8 @@ pub enum WriteOutcome {
     Applied,
     /// The Native DLL is present but rejected/failed the call.
     Rejected,
+    /// The live EC write succeeded, but DCHU AppSettings persistence failed.
+    PersistenceFailed,
     /// No OEM bridge available (not installed or not yet loaded).
     Unavailable,
 }
@@ -95,6 +97,11 @@ pub fn fan_mode_value(mode: FanMode) -> u8 {
     }
 }
 
+fn fan_mode_payload(mode: FanMode) -> [u8; 4] {
+    let packed = pack_u16(fan_mode_value(mode), 1);
+    [SUB_PROFILE, 2, packed[0], packed[1]]
+}
+
 /// Write the EC thermal profile and persist it to DCHU AppSettings.
 pub fn apply_power_mode(bridge: &OemBridge, mode: PowerMode) -> WriteOutcome {
     write_feature(
@@ -108,20 +115,13 @@ pub fn apply_power_mode(bridge: &OemBridge, mode: PowerMode) -> WriteOutcome {
 /// Write the EC fan mode (auto/max/custom) and persist it.
 pub fn apply_fan_mode(bridge: &OemBridge, mode: FanMode) -> WriteOutcome {
     let profile = fan_mode_value(mode);
-    let packed = pack_u16(profile, 1);
-    let payload = [SUB_PROFILE, 2, packed[0], packed[1]];
-    write_feature(bridge, &payload, OFFSET_FAN_MODE, &[profile])
+    write_feature(bridge, &fan_mode_payload(mode), OFFSET_FAN_MODE, &[profile])
 }
 
 /// Write a manual fan duty percentage and persist it.
 pub fn apply_fan_duty(bridge: &OemBridge, duty: u8) -> WriteOutcome {
     let duty = duty.clamp(20, 100);
-    write_feature(
-        bridge,
-        &fan_duty_payload(duty),
-        OFFSET_FAN_DUTY,
-        &[duty],
-    )
+    write_feature(bridge, &fan_duty_payload(duty), OFFSET_FAN_DUTY, &[duty])
 }
 
 /// Write a hardware switch bit and persist it.
@@ -151,13 +151,65 @@ fn write_feature(
     persist_value: &[u8],
 ) -> WriteOutcome {
     let Some(rc) = bridge.set_command(CMD_FEATURE, payload) else {
+        crate::logger::warn("DCHU", "Feature write unavailable: SetDCHU_Data is missing");
         return WriteOutcome::Unavailable;
     };
     if rc < 0 {
+        crate::logger::warn(
+            "DCHU",
+            &format!("Feature write rejected by InsydeDCHU.dll (status {rc})"),
+        );
         return WriteOutcome::Rejected;
     }
     // Mirror CC40: the EC write is followed by an AppSettings persist so the
     // setting survives a reboot / is applied by the firmware on next boot.
-    bridge.write_settings(PAGE_SWITCHES, persist_offset, persist_value);
+    if !bridge.write_settings(PAGE_SWITCHES, persist_offset, persist_value) {
+        crate::logger::warn(
+            "DCHU",
+            &format!(
+                "Feature applied live but could not be persisted (page {PAGE_SWITCHES}, offset {persist_offset})"
+            ),
+        );
+        return WriteOutcome::PersistenceFailed;
+    }
     WriteOutcome::Applied
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn packs_profile_and_fan_mode_payloads() {
+        assert_eq!(
+            profile_payload(PowerMode::Performance),
+            [SUB_PROFILE, 2, 0, 1]
+        );
+        assert_eq!(profile_payload(PowerMode::Quiet), [SUB_PROFILE, 2, 0, 4]);
+        assert_eq!(fan_mode_payload(FanMode::Automatic), [SUB_PROFILE, 2, 1, 0]);
+        assert_eq!(fan_mode_payload(FanMode::Maximum), [SUB_PROFILE, 2, 1, 1]);
+        assert_eq!(fan_mode_payload(FanMode::Custom), [SUB_PROFILE, 2, 1, 2]);
+    }
+
+    #[test]
+    fn clamps_manual_fan_duty_to_supported_range() {
+        assert_eq!(fan_duty_payload(0), [SUB_FAN_DUTY, 8, 20]);
+        assert_eq!(fan_duty_payload(55), [SUB_FAN_DUTY, 8, 55]);
+        assert_eq!(fan_duty_payload(255), [SUB_FAN_DUTY, 8, 100]);
+    }
+
+    #[test]
+    fn packs_switch_and_charger_payloads() {
+        assert_eq!(switch_payload(3, true), [SUB_SWITCHES, 3, 1]);
+        assert_eq!(switch_payload(3, false), [SUB_SWITCHES, 3, 0]);
+        assert_eq!(charge_payload(70, 80), [SUB_CHARGE, 70, 80, 0]);
+    }
+
+    #[test]
+    fn only_full_write_and_persistence_counts_as_applied() {
+        assert!(WriteOutcome::Applied.applied());
+        assert!(!WriteOutcome::Rejected.applied());
+        assert!(!WriteOutcome::PersistenceFailed.applied());
+        assert!(!WriteOutcome::Unavailable.applied());
+    }
 }

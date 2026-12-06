@@ -113,16 +113,32 @@ fn set_scheme_guid(guid: &[u8; 16]) -> bool {
 }
 
 /// Apply a blue-light reduction through the display gamma ramp (0 = off).
+///
+/// Only logs when the level actually changes or when the failure state flips,
+/// so dragging the slider never floods the log.
 pub fn set_blue_light_filter(level: u8) -> bool {
+    use std::sync::atomic::{AtomicI16, AtomicU8, Ordering};
+    static LAST_LEVEL: AtomicU8 = AtomicU8::new(255);
+    static LAST_OK: AtomicI16 = AtomicI16::new(-1);
+
     let level = level.min(100);
+    if LAST_LEVEL.swap(level, Ordering::Relaxed) == level {
+        return LAST_OK.load(Ordering::Relaxed) == 1;
+    }
+
     #[cfg(windows)]
     {
-        if apply_gamma(level) {
+        let ok = apply_gamma(level);
+        let was_ok = LAST_OK.swap(i16::from(ok), Ordering::Relaxed);
+        if ok && was_ok != 1 {
             crate::logger::info("DISP", &format!("Blue light filter -> {level}%"));
-            return true;
+        } else if !ok && was_ok != 0 {
+            crate::logger::warn(
+                "DISP",
+                "SetDeviceGammaRamp rejected by the driver; blue-light filter is unsupported here",
+            );
         }
-        crate::logger::warn("DISP", "SetDeviceGammaRamp failed");
-        false
+        ok
     }
     #[cfg(not(windows))]
     {
@@ -137,30 +153,27 @@ fn apply_gamma(level: u8) -> bool {
 
     #[link(name = "gdi32")]
     extern "system" {
-        fn GetDeviceGammaRamp(hdc: *mut std::ffi::c_void, ramp: *mut u16) -> i32;
         fn SetDeviceGammaRamp(hdc: *mut std::ffi::c_void, ramp: *const u16) -> i32;
     }
 
-    // 3 channels x 256 entries of 16-bit ramp values.
+    // Build the ramp from the linear identity curve instead of reading the
+    // live ramp: reading it back would compound the reduction on every call
+    // and drag the display to black.
     let mut ramp = [0_u16; 768];
+    let attenuation = (level as f32 / 100.0) * 0.45;
+    for channel in 0..3 {
+        // Channel 2 is blue: attenuate it, keep red/green at unity.
+        let gain = if channel == 2 { 1.0 - attenuation } else { 1.0 };
+        for i in 0..256 {
+            let linear = (i as f32 / 255.0) * 65535.0;
+            ramp[channel * 256 + i] = (linear * gain).clamp(0.0, 65535.0) as u16;
+        }
+    }
+
     let dc = unsafe { GetDC(None) };
     if dc.is_invalid() {
         return false;
     }
-
-    let mut restore = [0_u16; 768];
-    let got = unsafe { GetDeviceGammaRamp(dc.0, restore.as_mut_ptr()) != 0 };
-
-    let scale = 1.0 - (level as f32 / 100.0) * 0.45;
-    for channel in 0..3 {
-        let gain = if channel == 2 { scale } else { 1.0 };
-        for i in 0..256 {
-            let base = if got { restore[channel * 256 + i] } else { (i as u16) << 8 };
-            let value = (base as f32 * gain).clamp(0.0, 65535.0) as u16;
-            ramp[channel * 256 + i] = value;
-        }
-    }
-
     let ok = unsafe { SetDeviceGammaRamp(dc.0, ramp.as_ptr()) != 0 };
     unsafe {
         ReleaseDC(None, dc);

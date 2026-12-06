@@ -6,12 +6,12 @@ mod logger;
 mod state;
 mod ui;
 
-use eframe::egui::{self, Color32, CornerRadius, Margin, Pos2, Rect, RichText, Stroke, Vec2};
 use config::Settings;
+use eframe::egui::{self, Color32, CornerRadius, Margin, Pos2, Rect, RichText, Stroke, Vec2};
 use hardware::{
     apply_charge_threshold, apply_fan_duty, apply_fan_mode, apply_power_mode, apply_switch,
     FanMonitor, FanReadings, GlobalHotkeys, HotkeyEvent, KeyboardController, OsdIcon, OsdMessage,
-    OsdOverlay, SystemMonitor, SystemReadings,
+    OsdOverlay, SystemMonitor, SystemReadings, WriteOutcome,
 };
 use state::{ActiveTab, AppState, ChargeMode, FanMode, KeyboardEffectKind, StorageDrive};
 use ui::charger::ChargerAction;
@@ -65,6 +65,16 @@ impl PongoControlCenter {
         } else {
             logger::warn("OEM", "Control bridge unavailable: OEM DLLs not found");
         }
+        // Materialize the settings file on first launch so the user can inspect it.
+        app.capture_settings();
+        logger::info(
+            "CFG",
+            &format!(
+                "Settings at {} (apply_on_startup={})",
+                config::settings_path().display(),
+                app.settings.apply_on_startup
+            ),
+        );
         if app.settings.apply_on_startup {
             logger::info("BOOT", "Apply on startup enabled -> re-applying saved profile");
             app.apply_saved_settings(true);
@@ -86,6 +96,7 @@ impl PongoControlCenter {
         self.settings.camera = self.state.prefs.camera;
         self.settings.airplane = self.state.prefs.airplane;
         self.settings.blue_light_filter = self.state.blue_light_filter;
+        self.settings.override_boot_effect = self.state.keyboard.override_boot_effect;
         self.settings.apply_on_startup = self.state.apply_on_startup;
         if let Err(err) = self.settings.save() {
             logger::error("CFG", &format!("Could not save settings: {err}"));
@@ -107,6 +118,27 @@ impl PongoControlCenter {
             if !outcome.applied() {
                 errors.push("fan mode".to_owned());
             }
+            for (event, enabled) in [
+                (SwitchEvent::WinKeyLock, self.settings.win_key_lock),
+                (SwitchEvent::SwapWinFn, self.settings.swap_win_fn),
+                (SwitchEvent::FnKeyLock, self.settings.fn_key_lock),
+                (SwitchEvent::Touchpad, self.settings.touchpad),
+                (SwitchEvent::Camera, self.settings.camera),
+            ] {
+                if !apply_switch(bridge, switch_index(event), enabled).applied() {
+                    errors.push(format!("{event:?}"));
+                }
+            }
+            if hardware::flexicharger_supported() {
+                let (start, stop) = charge_thresholds(
+                    self.settings.charge_mode,
+                    self.settings.custom_charge_start,
+                    self.settings.custom_charge_stop,
+                );
+                if !apply_charge_threshold(bridge, start, stop).applied() {
+                    errors.push("charge threshold".to_owned());
+                }
+            }
         } else {
             errors.push("OEM bridge unavailable".to_owned());
         }
@@ -115,6 +147,9 @@ impl PongoControlCenter {
         }
         if !report.blue_light {
             errors.push("blue light".to_owned());
+        }
+        if report.airplane == Some(false) {
+            errors.push("airplane mode".to_owned());
         }
 
         self.state.last_apply_ok = errors.is_empty();
@@ -136,42 +171,58 @@ impl PongoControlCenter {
     }
 
     fn handle_switch(&mut self, event: SwitchEvent, value: bool) {
-        match event {
-            SwitchEvent::Airplane => {
-                hardware::set_airplane_mode(value);
-            }
+        let result = match event {
+            SwitchEvent::Airplane => bool_result(
+                hardware::set_airplane_mode(value),
+                "Airplane mode request was rejected by the OEM driver.",
+            ),
             SwitchEvent::CapsLock | SwitchEvent::NumLock | SwitchEvent::ScrLock => {
-                // Indicator keys: the toggle is a user preference only, the
-                // real state keeps coming from GetKeyState telemetry.
+                set_lock_key(event, value)
             }
             SwitchEvent::WinKeyLock
             | SwitchEvent::SwapWinFn
             | SwitchEvent::FnKeyLock
             | SwitchEvent::Touchpad
-            | SwitchEvent::Camera => {
-                // EC feature bit write, persisted through AppSettings so the
-                // firmware keeps the switch state across reboots.
-                if let Some(bridge) = hardware::bridge() {
-                    apply_switch(bridge, switch_index(event), value);
-                }
-            }
-        }
+            | SwitchEvent::Camera => hardware::bridge()
+                .map(|bridge| {
+                    write_outcome_result(
+                        "Hardware switch",
+                        apply_switch(bridge, switch_index(event), value),
+                    )
+                })
+                .unwrap_or_else(|| Err("InsydeDCHU hardware bridge is unavailable.".to_owned())),
+        };
+        self.record_hardware_action("Hardware switch", result);
     }
 
     fn apply_charge_request(&mut self, request: ChargeRequest) {
         self.state.charger.mode = request.mode;
         self.state.charger.custom_start = request.start;
         self.state.charger.custom_stop = request.stop;
-        if !hardware::flexicharger_supported() {
-            logger::warn("CHG", "FlexiCharger firmware capability not reported by powerlife");
-        }
-        if let Some(bridge) = hardware::bridge() {
-            let (start, stop) = match request.mode {
-                ChargeMode::Maximum => (95_u8, 100_u8),
-                ChargeMode::Recommended => (70, 80),
-                ChargeMode::Custom => (request.start, request.stop),
-            };
-            apply_charge_threshold(bridge, start, stop);
+        let result = if !hardware::flexicharger_supported() {
+            Err("FlexiCharger is not reported as supported by this firmware.".to_owned())
+        } else if let Some(bridge) = hardware::bridge() {
+            let (start, stop) = charge_thresholds(request.mode, request.start, request.stop);
+            write_outcome_result(
+                "Charge threshold",
+                apply_charge_threshold(bridge, start, stop),
+            )
+        } else {
+            Err("InsydeDCHU hardware bridge is unavailable.".to_owned())
+        };
+        self.record_hardware_action("FlexiCharger", result);
+    }
+
+    fn record_hardware_action(&mut self, label: &str, result: Result<(), String>) {
+        match result {
+            Ok(()) => {
+                self.state.hardware_action_error = None;
+                logger::info("HARDWARE", &format!("{label} applied"));
+            }
+            Err(error) => {
+                logger::warn("HARDWARE", &format!("{label} failed: {error}"));
+                self.state.hardware_action_error = Some(format!("{label}: {error}"));
+            }
         }
     }
 
@@ -199,16 +250,19 @@ impl PongoControlCenter {
                 self.state.keyboard.selected_effect,
                 self.state.keyboard.color,
                 self.state.keyboard.effect_running,
+                self.state.keyboard.override_boot_effect,
             );
         }
 
         let active = self.state.keyboard.selected_effect;
         if active == KeyboardEffectKind::Static {
             self.state.keyboard.effect_running = false;
-            self.keyboard_ctrl.apply_static(self.state.keyboard.color);
+            self.keyboard_ctrl
+                .apply_static(self.state.keyboard.color, self.state.keyboard.override_boot_effect);
         } else {
             self.state.keyboard.effect_running = true;
-            self.keyboard_ctrl.start_effect(active);
+            self.keyboard_ctrl
+                .start_effect(active, self.state.keyboard.override_boot_effect);
         }
 
         if show_osd {
@@ -266,14 +320,22 @@ impl PongoControlCenter {
         self.state.keyboard.lighting_off = false;
         if self.state.keyboard.brightness == 0 {
             self.state.keyboard.brightness = 4;
-            self.keyboard_ctrl.set_brightness(4, next, self.state.keyboard.color, false);
+            self.keyboard_ctrl.set_brightness(
+                4,
+                next,
+                self.state.keyboard.color,
+                false,
+                self.state.keyboard.override_boot_effect,
+            );
         }
         if next == KeyboardEffectKind::Static {
             self.state.keyboard.effect_running = false;
-            self.keyboard_ctrl.apply_static(self.state.keyboard.color);
+            self.keyboard_ctrl
+                .apply_static(self.state.keyboard.color, self.state.keyboard.override_boot_effect);
         } else {
             self.state.keyboard.effect_running = true;
-            self.keyboard_ctrl.start_effect(next);
+            self.keyboard_ctrl
+                .start_effect(next, self.state.keyboard.override_boot_effect);
         }
 
         self.show_effect_osd(
@@ -299,6 +361,26 @@ fn switch_index(event: SwitchEvent) -> u8 {
     }
 }
 
+fn charge_thresholds(mode: ChargeMode, custom_start: u8, custom_stop: u8) -> (u8, u8) {
+    match mode {
+        ChargeMode::Maximum => (95, 100),
+        ChargeMode::Recommended => (70, 80),
+        ChargeMode::Custom => (custom_start, custom_stop),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{charge_thresholds, ChargeMode};
+
+    #[test]
+    fn charge_modes_resolve_to_expected_thresholds() {
+        assert_eq!(charge_thresholds(ChargeMode::Maximum, 55, 75), (95, 100));
+        assert_eq!(charge_thresholds(ChargeMode::Recommended, 55, 75), (70, 80));
+        assert_eq!(charge_thresholds(ChargeMode::Custom, 55, 75), (55, 75));
+    }
+}
+
 fn restore_from_settings(state: &mut AppState, settings: &Settings) {
     state.power_mode = settings.power_mode;
     state.current_accent_rgb = settings.power_mode.accent_rgb();
@@ -315,6 +397,7 @@ fn restore_from_settings(state: &mut AppState, settings: &Settings) {
     state.prefs.airplane = settings.airplane;
     state.blue_light_filter = settings.blue_light_filter;
     state.apply_on_startup = settings.apply_on_startup;
+    state.keyboard.override_boot_effect = settings.override_boot_effect;
 }
 
 fn install_display_font(ctx: &egui::Context) {
@@ -625,14 +708,18 @@ impl eframe::App for PongoControlCenter {
                         ui.add_space(12.0);
 
                         let (badge_text, badge_color) =
-                            if self.state.fan_monitor_connected && self.state.system_monitor_connected {
+                            if self.state.hardware_action_error.is_some() {
+                                ("HARDWARE // ACTION FAILED", Color32::from_rgb(251, 191, 36))
+                            } else if self.state.fan_monitor_connected
+                                && self.state.system_monitor_connected
+                            {
                                 ("MONITOR // LIVE", EMERALD)
                             } else if self.state.system_monitor_connected {
                                 ("MONITOR // PARTIAL", accent.main)
                             } else {
                                 ("MONITOR // INIT", TEXT_MID)
                             };
-                        egui::Frame::new()
+                        let badge = egui::Frame::new()
                             .fill(BG_PANEL_ALT)
                             .stroke(Stroke::new(1.0_f32, accent.border))
                             .corner_radius(CornerRadius::same(4))
@@ -645,6 +732,9 @@ impl eframe::App for PongoControlCenter {
                                         .color(badge_color),
                                 );
                             });
+                        if let Some(error) = &self.state.hardware_action_error {
+                            badge.response.on_hover_text(error);
+                        }
                     });
                 });
             });
@@ -666,28 +756,58 @@ impl eframe::App for PongoControlCenter {
                         for action in actions {
                             match action {
                                 SystemAction::SetRefreshRate(hz) => {
-                                    if let Ok(applied) = hardware::set_display_refresh_hz(hz) {
-                                        self.state.display_refresh_hz = applied;
+                                    match hardware::set_display_refresh_hz(hz) {
+                                        Ok(applied) => {
+                                            self.state.display_refresh_hz = applied;
+                                            self.record_hardware_action(
+                                                "Display refresh rate",
+                                                Ok(()),
+                                            );
+                                        }
+                                        Err(error) => self.record_hardware_action(
+                                            "Display refresh rate",
+                                            Err(error),
+                                        ),
                                     }
                                 }
                                 SystemAction::SetPowerMode(mode) => {
                                     self.state.power_mode = mode;
-                                    if let Some(bridge) = hardware::bridge() {
-                                        apply_power_mode(bridge, mode);
-                                    }
-                                    hardware::set_power_mode(mode);
+                                    let ec_result = hardware::bridge()
+                                        .map(|bridge| {
+                                            write_outcome_result(
+                                                "EC power profile",
+                                                apply_power_mode(bridge, mode),
+                                            )
+                                        })
+                                        .unwrap_or_else(|| {
+                                            Err("InsydeDCHU hardware bridge is unavailable."
+                                                .to_owned())
+                                        });
+                                    let plan_result = bool_result(
+                                        hardware::set_power_mode(mode),
+                                        "Windows power plan could not be changed.",
+                                    );
+                                    let action_result = combine_results(ec_result, plan_result);
+                                    self.record_hardware_action("Power mode", action_result);
                                     self.capture_settings();
                                 }
                                 SystemAction::SetFanMode { mode, duty } => {
                                     self.state.fan_mode = mode;
                                     self.state.custom_fan_duty = duty;
-                                    if let Some(bridge) = hardware::bridge() {
-                                        if mode == FanMode::Custom {
-                                            apply_fan_duty(bridge, duty);
-                                        } else {
-                                            apply_fan_mode(bridge, mode);
-                                        }
-                                    }
+                                    let result = hardware::bridge()
+                                        .map(|bridge| {
+                                            let outcome = if mode == FanMode::Custom {
+                                                apply_fan_duty(bridge, duty)
+                                            } else {
+                                                apply_fan_mode(bridge, mode)
+                                            };
+                                            write_outcome_result("Fan control", outcome)
+                                        })
+                                        .unwrap_or_else(|| {
+                                            Err("InsydeDCHU hardware bridge is unavailable."
+                                                .to_owned())
+                                        });
+                                    self.record_hardware_action("Fan control", result);
                                     self.capture_settings();
                                 }
                                 SystemAction::SetSwitch(event, value) => {
@@ -695,7 +815,11 @@ impl eframe::App for PongoControlCenter {
                                     self.capture_settings();
                                 }
                                 SystemAction::SetBlueLight(level) => {
-                                    hardware::set_blue_light_filter(level);
+                                    let result = bool_result(
+                                        hardware::set_blue_light_filter(level),
+                                        "Display driver rejected the gamma-ramp update.",
+                                    );
+                                    self.record_hardware_action("Blue-light filter", result);
                                     self.capture_settings();
                                 }
                             }
@@ -706,10 +830,14 @@ impl eframe::App for PongoControlCenter {
                         for action in actions {
                             match action {
                                 KeyboardAction::ApplyStatic(rgb) => {
-                                    self.keyboard_ctrl.apply_static(rgb);
+                                    self.keyboard_ctrl.apply_static(
+                                        rgb,
+                                        self.state.keyboard.override_boot_effect,
+                                    );
                                 }
                                 KeyboardAction::StartEffect(kind) => {
-                                    self.keyboard_ctrl.start_effect(kind);
+                                    self.keyboard_ctrl
+                                        .start_effect(kind, self.state.keyboard.override_boot_effect);
                                     let idx = KeyboardEffectKind::ALL
                                         .iter()
                                         .position(|k| *k == kind)
@@ -737,14 +865,17 @@ impl eframe::App for PongoControlCenter {
                                             self.state.keyboard.selected_effect,
                                             self.state.keyboard.color,
                                             self.state.keyboard.effect_running,
+                                            self.state.keyboard.override_boot_effect,
                                         );
                                         if self.state.keyboard.selected_effect
                                             != KeyboardEffectKind::Static
                                             && !self.state.keyboard.effect_running
                                         {
                                             self.state.keyboard.effect_running = true;
-                                            self.keyboard_ctrl
-                                                .start_effect(self.state.keyboard.selected_effect);
+                                            self.keyboard_ctrl.start_effect(
+                                                self.state.keyboard.selected_effect,
+                                                self.state.keyboard.override_boot_effect,
+                                            );
                                         }
                                         let title = format!("BRIGHTNESS {}%", lvl * 25);
                                         self.show_effect_osd(
@@ -763,6 +894,16 @@ impl eframe::App for PongoControlCenter {
                                 } => {
                                     self.keyboard_ctrl
                                         .set_sleep_timer(enabled, hours, minutes, seconds);
+                                }
+                                KeyboardAction::BootOverrideChanged(enabled) => {
+                                    self.state.keyboard.override_boot_effect = enabled;
+                                    self.settings.override_boot_effect = enabled;
+                                    if let Err(err) = self.settings.save() {
+                                        logger::error(
+                                            "CFG",
+                                            &format!("Could not save settings: {err}"),
+                                        );
+                                    }
                                 }
                             }
                         }
@@ -824,6 +965,64 @@ fn apply_fan_readings(state: &mut AppState, readings: FanReadings) {
     }
     state.fan_monitor_connected = true;
     state.fan_monitor_error = None;
+}
+
+fn write_outcome_result(label: &str, outcome: WriteOutcome) -> Result<(), String> {
+    match outcome {
+        WriteOutcome::Applied => Ok(()),
+        WriteOutcome::Rejected => Err(format!("{label} was rejected by the OEM driver.")),
+        WriteOutcome::PersistenceFailed => Err(format!(
+            "{label} changed live but could not be saved to firmware."
+        )),
+        WriteOutcome::Unavailable => Err(format!("{label} API is unavailable.")),
+    }
+}
+
+fn bool_result(ok: bool, error: &str) -> Result<(), String> {
+    if ok {
+        Ok(())
+    } else {
+        Err(error.to_owned())
+    }
+}
+
+fn combine_results(first: Result<(), String>, second: Result<(), String>) -> Result<(), String> {
+    match (first, second) {
+        (Ok(()), Ok(())) => Ok(()),
+        (Err(error), Ok(())) | (Ok(()), Err(error)) => Err(error),
+        (Err(first), Err(second)) => Err(format!("{first} {second}")),
+    }
+}
+
+#[cfg(windows)]
+fn set_lock_key(event: SwitchEvent, target: bool) -> Result<(), String> {
+    const KEYEVENTF_KEYUP: u32 = 0x0002;
+    let virtual_key = match event {
+        SwitchEvent::CapsLock => 0x14_u8,
+        SwitchEvent::NumLock => 0x90_u8,
+        SwitchEvent::ScrLock => 0x91_u8,
+        _ => return Err("This switch is not a Windows lock key.".to_owned()),
+    };
+
+    #[link(name = "user32")]
+    extern "system" {
+        fn GetKeyState(virtual_key: i32) -> i16;
+        fn keybd_event(virtual_key: u8, scan_code: u8, flags: u32, extra_info: usize);
+    }
+
+    let current = unsafe { GetKeyState(i32::from(virtual_key)) & 1 != 0 };
+    if current != target {
+        unsafe {
+            keybd_event(virtual_key, 0, 0, 0);
+            keybd_event(virtual_key, 0, KEYEVENTF_KEYUP, 0);
+        }
+    }
+    Ok(())
+}
+
+#[cfg(not(windows))]
+fn set_lock_key(_event: SwitchEvent, _target: bool) -> Result<(), String> {
+    Err("Lock-key toggles are only supported on Windows.".to_owned())
 }
 
 fn apply_system_readings(state: &mut AppState, sys: SystemReadings) {

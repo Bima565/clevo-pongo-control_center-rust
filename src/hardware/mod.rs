@@ -21,6 +21,7 @@ pub use controls::{
 };
 pub use ec::{
     apply_charge_threshold, apply_fan_duty, apply_fan_mode, apply_power_mode, apply_switch,
+    WriteOutcome,
 };
 pub use fan_monitor::{FanMonitor, FanReadings};
 pub use hotkey::{GlobalHotkeys, HotkeyEvent};

@@ -174,7 +174,7 @@ pub struct AppState {
     pub airflow_phase: f32,
     pub fan_icon_phase: f32,
 
-    // Live hardware-backed telemetry (read-only); write controls remain UI-only for now.
+    // Telemetry is hardware-backed; action errors remain visible in the HUD.
     pub power_mode: PowerMode,
     pub fan_mode: FanMode,
     pub custom_fan_duty: u8,
@@ -198,6 +198,7 @@ pub struct AppState {
     pub fan_monitor_connected: bool,
     pub fan_monitor_error: Option<String>,
     pub system_monitor_connected: bool,
+    pub hardware_action_error: Option<String>,
     pub mem_usage_pct: u32,
     pub mem_total_gb: u32,
     pub drives: Vec<StorageDrive>,
@@ -247,6 +248,7 @@ impl Default for AppState {
             fan_monitor_connected: false,
             fan_monitor_error: None,
             system_monitor_connected: false,
+            hardware_action_error: None,
             mem_usage_pct: 0,
             mem_total_gb: 16,
             drives: vec![

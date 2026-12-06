@@ -10,13 +10,17 @@ use crate::state::KeyboardEffectKind;
 use super::keyboard_fx::effects::{self, Effect};
 
 enum KeyboardCmd {
-    ApplyStatic([u8; 3]),
-    StartEffect(KeyboardEffectKind),
+    ApplyStatic { rgb: [u8; 3], persist: bool },
+    StartEffect {
+        kind: KeyboardEffectKind,
+        persist: bool,
+    },
     StopLighting,
     SetBrightness {
         level: u8,
         static_rgb: [u8; 3],
         reapply_static: bool,
+        persist: bool,
     },
     SetSleepTimer {
         enabled: bool,
@@ -71,6 +75,7 @@ impl KeyboardController {
         active_effect: KeyboardEffectKind,
         static_rgb: [u8; 3],
         effect_running: bool,
+        persist: bool,
     ) {
         let lvl = level.min(4);
         self.brightness.store(lvl, Ordering::Relaxed);
@@ -79,6 +84,7 @@ impl KeyboardController {
                 level: lvl,
                 static_rgb,
                 reapply_static: active_effect == KeyboardEffectKind::Static || !effect_running,
+                persist,
             });
         }
     }
@@ -94,15 +100,17 @@ impl KeyboardController {
         }
     }
 
-    pub fn apply_static(&mut self, rgb: [u8; 3]) {
+    /// Apply a static colour. When `persist` is true the colour is also stored
+    /// into the DCHU boot-effect slot so the keyboard powers on with it.
+    pub fn apply_static(&mut self, rgb: [u8; 3], persist: bool) {
         if let Some(ref tx) = self.sender {
-            let _ = tx.send(KeyboardCmd::ApplyStatic(rgb));
+            let _ = tx.send(KeyboardCmd::ApplyStatic { rgb, persist });
         }
     }
 
-    pub fn start_effect(&mut self, kind: KeyboardEffectKind) {
+    pub fn start_effect(&mut self, kind: KeyboardEffectKind, persist: bool) {
         if let Some(ref tx) = self.sender {
-            let _ = tx.send(KeyboardCmd::StartEffect(kind));
+            let _ = tx.send(KeyboardCmd::StartEffect { kind, persist });
         }
     }
 
@@ -180,18 +188,18 @@ fn keyboard_worker_loop(
         for cmd in pending {
             match cmd {
                 KeyboardCmd::Shutdown => return,
-                KeyboardCmd::ApplyStatic(rgb) => {
+                KeyboardCmd::ApplyStatic { rgb, persist } => {
                     active_effect = None;
                     let lvl = brightness.load(Ordering::Relaxed);
                     let scaled = scale_rgb(rgb, lvl);
                     if let Some(ref w) = writer {
-                        w.write_static_color(scaled, rgb);
+                        w.write_static_color(scaled, rgb, persist);
                     }
                     if let Ok(mut live) = live_rgb.lock() {
                         *live = Some(scaled);
                     }
                 }
-                KeyboardCmd::StartEffect(kind) => {
+                KeyboardCmd::StartEffect { kind, persist } => {
                     let theme_id = match kind {
                         KeyboardEffectKind::Static => {
                             active_effect = None;
@@ -209,6 +217,13 @@ fn keyboard_worker_loop(
                     active_effect = effects::create_effect(theme_id);
                     if active_effect.is_some() {
                         crate::logger::info("KB-CTRL", &format!("Started effect: {theme_id}"));
+                        if persist {
+                            // Store the effect id as the boot-effect selector so the
+                            // firmware resumes the same mode on the next power-on.
+                            if let Some(ref w) = writer {
+                                w.write_boot_effect(theme_id);
+                            }
+                        }
                     } else {
                         crate::logger::error("KB-CTRL", &format!("Unknown effect id: {theme_id}"));
                     }
@@ -217,7 +232,7 @@ fn keyboard_worker_loop(
                 KeyboardCmd::StopLighting => {
                     active_effect = None;
                     if let Some(ref w) = writer {
-                        w.write_static_color([0, 0, 0], [0, 0, 0]);
+                        w.write_static_color([0, 0, 0], [0, 0, 0], false);
                     }
                     if let Ok(mut live) = live_rgb.lock() {
                         *live = Some([0, 0, 0]);
@@ -227,12 +242,13 @@ fn keyboard_worker_loop(
                     level,
                     static_rgb,
                     reapply_static,
+                    persist,
                 } => {
                     if let Some(ref w) = writer {
                         w.write_brightness(level);
                         if reapply_static {
                             let scaled = scale_rgb(static_rgb, level);
-                            w.write_static_color(scaled, static_rgb);
+                            w.write_static_color(scaled, static_rgb, persist);
                             if let Ok(mut live) = live_rgb.lock() {
                                 *live = Some(scaled);
                             }
@@ -376,14 +392,39 @@ impl InsydeKeyboardWriter {
         }
     }
 
-    /// Full static color update + persist to AppSettings.
-    fn write_static_color(&self, scaled_rgb: [u8; 3], raw_rgb: [u8; 3]) {
+    /// Static colour update. With `persist` the raw colour and the boot-effect
+    /// mode byte are written into DCHU AppSettings so the firmware restores the
+    /// colour in the next boot-effect cycle; without it the write is live only.
+    fn write_static_color(&self, scaled_rgb: [u8; 3], raw_rgb: [u8; 3], persist: bool) {
         let dchu_data = [scaled_rgb[1], scaled_rgb[0], scaled_rgb[2], 0xF0];
         let mode: u8 = 8;
         let _guard = super::DCHU_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         unsafe {
             (self.set_dchu_data)(103, dchu_data.as_ptr(), dchu_data.len() as u32);
-            (self.write_app_settings)(2, 81, raw_rgb.len() as u32, raw_rgb.as_ptr());
+            if persist {
+                (self.write_app_settings)(2, 81, raw_rgb.len() as u32, raw_rgb.as_ptr());
+                (self.write_app_settings)(2, 32, 1, &mode);
+            }
+        }
+    }
+
+    /// Persist the selected effect id into the DCHU boot-effect slot.
+    fn write_boot_effect(&self, effect_id: &str) {
+        // Map effect id -> firmware mode code. `8` is the static-colour mode
+        // used by CC40; animated modes use their own code in the same slot.
+        let mode: u8 = match effect_id {
+            "breathe" => 0,
+            "newcolourbreathe" => 1,
+            "colourtransform" => 2,
+            "strobe" => 3,
+            "musicadaptive" => 4,
+            "rgbzones" => 5,
+            "fireflicker" => 6,
+            "screenreactive" => 7,
+            _ => 8,
+        };
+        let _guard = super::DCHU_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        unsafe {
             (self.write_app_settings)(2, 32, 1, &mode);
         }
     }

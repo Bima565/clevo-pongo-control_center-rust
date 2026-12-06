@@ -445,13 +445,16 @@ pub fn set_display_refresh_hz(target_hz: u32) -> Result<u32, String> {
         return Err(msg);
     }
 
-    crate::logger::info("DISPLAY", &format!("Refresh rate switched to {target_hz} Hz"));
+    crate::logger::info(
+        "DISPLAY",
+        &format!("Refresh rate switched to {target_hz} Hz"),
+    );
     Ok(target_hz)
 }
 
 #[cfg(not(windows))]
-pub fn set_display_refresh_hz(target_hz: u32) -> Result<u32, String> {
-    Ok(target_hz)
+pub fn set_display_refresh_hz(_target_hz: u32) -> Result<u32, String> {
+    Err("Changing display refresh rate is only supported on Windows.".to_owned())
 }
 
 // -----------------------------------------------------------------------------

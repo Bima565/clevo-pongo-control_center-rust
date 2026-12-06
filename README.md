@@ -139,8 +139,8 @@ cargo test
 
 ## Implementation Notes
 
-- **Controls that actually write to hardware** today: RGB keyboard (color/effects), brightness, sleep timer (via `SetDCHU_Data` + `WriteAppSettings`), and display refresh rate (via `ChangeDisplaySettingsW`).
-- **Power modes, fan modes, hardware switches, the blue light filter, and the charge policy** are still **UI/state controls** (hardware telemetry is read-only). EC writes for these features are not yet enabled.
+- **Hardware write paths implemented**: RGB keyboard color/effects, brightness and sleep timer (via `SetDCHU_Data` + `WriteAppSettings`); EC power/fan profiles, hardware switches and charge thresholds (via `InsydeDCHU.dll`); Windows power plans, airplane mode, blue-light gamma ramp, and display refresh rate.
+- Hardware writes are model-, firmware-, driver-, and DLL-dependent. Live fan/sensor reads have been tested on a Clevo-based system; this does not verify every write path or guarantee support on other devices. Unsupported or rejected actions should be reported by the app instead of being treated as successful.
 - Fan sensors are read with buffer command `12` from `GetDCHU_Data_Buffer`, then Clevo tachometer/duty/temperature offsets are mapped in `fan_monitor.rs`; keyboard state is read from `ReadAppSettings` page `2`.
 - Temperature/clock/utilization values are range-validated so invalid readings are never displayed.
 

@@ -162,7 +162,9 @@ impl OemBridge {
             return false;
         };
         let _guard = DCHU_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        unsafe { func(page, offset, data.len() as i32, data.as_ptr()) >= 0 }
+        settings_write_succeeded(unsafe {
+            func(page, offset, data.len() as i32, data.as_ptr())
+        })
     }
 
     /// Active Windows power scheme GUID (powerlife `#43`).
@@ -197,6 +199,10 @@ impl OemBridge {
     }
 }
 
+fn settings_write_succeeded(status: i32) -> bool {
+    status == 1
+}
+
 impl Drop for OemBridge {
     fn drop(&mut self) {
         BRIDGE_READY.store(false, Ordering::Relaxed);
@@ -207,6 +213,19 @@ impl Drop for OemBridge {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::settings_write_succeeded;
+
+    #[test]
+    fn only_dchu_write_success_status_is_accepted() {
+        assert!(settings_write_succeeded(1));
+        assert!(!settings_write_succeeded(0));
+        assert!(!settings_write_succeeded(-1));
+        assert!(!settings_write_succeeded(4096));
     }
 }
 

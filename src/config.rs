@@ -24,6 +24,7 @@ pub struct Settings {
     pub camera: bool,
     pub airplane: bool,
     pub blue_light_filter: u8,
+    pub override_boot_effect: bool,
 }
 
 impl Default for Settings {
@@ -43,6 +44,7 @@ impl Default for Settings {
             camera: true,
             airplane: false,
             blue_light_filter: 0,
+            override_boot_effect: false,
         }
     }
 }
@@ -83,6 +85,7 @@ impl Settings {
                 "camera" => settings.camera = value == "1",
                 "airplane" => settings.airplane = value == "1",
                 "blue_light_filter" => settings.blue_light_filter = clamp_u8(value, 0, 100),
+                "override_boot_effect" => settings.override_boot_effect = value == "1",
                 _ => {}
             }
         }
@@ -91,7 +94,7 @@ impl Settings {
 
     pub fn save(&self) -> std::io::Result<()> {
         let body = format!(
-            "apply_on_startup={}\npower_mode={}\nfan_mode={}\ncustom_fan_duty={}\ncharge_mode={}\ncustom_charge_start={}\ncustom_charge_stop={}\nwin_key_lock={}\nswap_win_fn={}\nfn_key_lock={}\ntouchpad={}\ncamera={}\nairplane={}\nblue_light_filter={}\n",
+            "apply_on_startup={}\npower_mode={}\nfan_mode={}\ncustom_fan_duty={}\ncharge_mode={}\ncustom_charge_start={}\ncustom_charge_stop={}\nwin_key_lock={}\nswap_win_fn={}\nfn_key_lock={}\ntouchpad={}\ncamera={}\nairplane={}\nblue_light_filter={}\noverride_boot_effect={}\n",
             flag(self.apply_on_startup),
             power_mode_key(self.power_mode),
             fan_mode_key(self.fan_mode),
@@ -106,6 +109,7 @@ impl Settings {
             flag(self.camera),
             flag(self.airplane),
             self.blue_light_filter,
+            flag(self.override_boot_effect),
         );
         fs::write(settings_path(), body)
     }

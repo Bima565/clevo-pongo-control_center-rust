@@ -22,4 +22,5 @@ pub enum KeyboardAction {
         minutes: u8,
         seconds: u8,
     },
+    BootOverrideChanged(bool),
 }

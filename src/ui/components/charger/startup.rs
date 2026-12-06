@@ -39,8 +39,9 @@ pub fn startup_apply_panel(
         ui.add_space(10.0);
         ui.label(
             RichText::new(
-                "When enabled, saved power mode, fan mode, switches and blue-light \
-                 are re-applied to the hardware every time the app starts.",
+                "When enabled, saved power and fan profiles, supported EC switches, charge \
+                 limits, Windows power plan, airplane mode and blue-light settings are re-applied \
+                 every time the app starts.",
             )
             .size(10.5)
             .color(TEXT_MID),
