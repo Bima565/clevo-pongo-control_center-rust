@@ -473,7 +473,7 @@ unsafe fn load_dll(file_name: &str) -> Option<*mut std::ffi::c_void> {
         fn LoadLibraryExW(file_name: *const u16, file: *mut c_void, flags: u32) -> *mut c_void;
     }
 
-    for path in super::fan_monitor::dll_candidates(file_name) {
+    for path in crate::hardware::monitors::fan::dll_candidates(file_name) {
         if !path.is_file() {
             continue;
         }

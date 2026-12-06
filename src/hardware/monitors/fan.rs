@@ -195,7 +195,7 @@ impl FanReader {
         let mut buffer = [0_u8; 256];
         let mut kb_buf = [0_u8; 100];
         let (status, kb_status) = {
-            let _guard = super::DCHU_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            let _guard = crate::hardware::DCHU_LOCK.lock().unwrap_or_else(|e| e.into_inner());
             let s = unsafe { (self.get_buffer)(SENSOR_BUFFER_COMMAND, buffer.as_mut_ptr()) };
             let ks = if s == SENSOR_BUFFER_COMMAND {
                 self.read_app_settings.map(|read_settings| unsafe {

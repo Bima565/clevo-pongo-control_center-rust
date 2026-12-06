@@ -3,7 +3,7 @@ use std::os::windows::ffi::OsStrExt;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use super::DCHU_LOCK;
+use crate::hardware::DCHU_LOCK;
 
 const LOAD_WITH_ALTERED_SEARCH_PATH: u32 = 0x0000_0008;
 
@@ -235,7 +235,7 @@ pub fn bridge_ready() -> bool {
 }
 
 fn load_module(file_name: &str) -> *mut c_void {
-    for path in super::fan_monitor::dll_candidates(file_name) {
+    for path in crate::hardware::monitors::fan::dll_candidates(file_name) {
         if !Path::new(&path).is_file() {
             continue;
         }

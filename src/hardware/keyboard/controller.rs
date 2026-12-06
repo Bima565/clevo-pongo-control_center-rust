@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use crate::state::KeyboardEffectKind;
 
 #[cfg(windows)]
-use super::keyboard_fx::effects::{self, Effect};
+use super::fx::effects::{self, Effect};
 
 enum KeyboardCmd {
     ApplyStatic { rgb: [u8; 3], persist: bool },
@@ -344,7 +344,7 @@ impl InsydeKeyboardWriter {
             fn FreeLibrary(module: *mut c_void) -> i32;
         }
 
-        for path in super::fan_monitor::dll_candidates("InsydeDCHU.dll") {
+        for path in crate::hardware::monitors::fan::dll_candidates("InsydeDCHU.dll") {
             if !path.is_file() {
                 continue;
             }
@@ -386,7 +386,7 @@ impl InsydeKeyboardWriter {
     /// Fast per-frame LED update for dynamic animations (only calls SetDCHU_Data under DCHU_LOCK).
     fn write_frame_color(&self, scaled_rgb: [u8; 3]) {
         let dchu_data = [scaled_rgb[1], scaled_rgb[0], scaled_rgb[2], 0xF0];
-        let _guard = super::DCHU_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = crate::hardware::DCHU_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         unsafe {
             (self.set_dchu_data)(103, dchu_data.as_ptr(), dchu_data.len() as u32);
         }
@@ -398,7 +398,7 @@ impl InsydeKeyboardWriter {
     fn write_static_color(&self, scaled_rgb: [u8; 3], raw_rgb: [u8; 3], persist: bool) {
         let dchu_data = [scaled_rgb[1], scaled_rgb[0], scaled_rgb[2], 0xF0];
         let mode: u8 = 8;
-        let _guard = super::DCHU_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = crate::hardware::DCHU_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         unsafe {
             (self.set_dchu_data)(103, dchu_data.as_ptr(), dchu_data.len() as u32);
             if persist {
@@ -423,7 +423,7 @@ impl InsydeKeyboardWriter {
             "screenreactive" => 7,
             _ => 8,
         };
-        let _guard = super::DCHU_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = crate::hardware::DCHU_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         unsafe {
             (self.write_app_settings)(2, 32, 1, &mode);
         }
@@ -431,7 +431,7 @@ impl InsydeKeyboardWriter {
 
     fn write_brightness(&self, level: u8) {
         let lvl = level.min(4);
-        let _guard = super::DCHU_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = crate::hardware::DCHU_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         unsafe {
             (self.write_app_settings)(2, 35, 1, &lvl);
         }
@@ -444,7 +444,7 @@ impl InsydeKeyboardWriter {
             minutes.min(59),
             seconds.min(59),
         ];
-        let _guard = super::DCHU_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = crate::hardware::DCHU_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         unsafe {
             (self.write_app_settings)(2, 36, buf.len() as u32, buf.as_ptr());
         }

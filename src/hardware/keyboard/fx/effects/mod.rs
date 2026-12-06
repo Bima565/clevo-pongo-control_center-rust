@@ -7,7 +7,7 @@ pub mod screen_reactive;
 pub mod strobe;
 pub mod typing_boost;
 
-use crate::hardware::keyboard_fx::Colour;
+use crate::hardware::keyboard::fx::Colour;
 use std::time::Duration;
 
 #[derive(Debug, Clone, Copy)]
