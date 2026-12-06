@@ -8,7 +8,7 @@ pub mod thermal_sensors;
 pub mod vram_usage;
 
 pub use fan_matrix::fan_matrix_panel;
-pub use hardware_switches::hardware_switches_panel;
+pub use hardware_switches::{hardware_switches_panel, SwitchEvent};
 pub use power_mode::power_mode_strip;
 pub use refresh_rate::refresh_rate_panel;
 pub use resources::resources_panel;

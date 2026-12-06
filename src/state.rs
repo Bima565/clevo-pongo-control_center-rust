@@ -205,6 +205,11 @@ pub struct AppState {
     pub display_refresh_hz: u32,
     pub prefs: PreferencesState,
 
+    // Startup persistence
+    pub apply_on_startup: bool,
+    pub last_apply_ok: bool,
+    pub last_apply_error: Option<String>,
+
     // LED Keyboard tab
     pub keyboard: KeyboardState,
 
@@ -263,6 +268,9 @@ impl Default for AppState {
             ],
             blue_light_filter: 0,
             display_refresh_hz: 144,
+            apply_on_startup: false,
+            last_apply_ok: false,
+            last_apply_error: None,
             prefs: PreferencesState {
                 win_key_lock: false,
                 swap_win_fn: false,

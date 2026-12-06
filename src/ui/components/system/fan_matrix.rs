@@ -4,21 +4,49 @@ use crate::state::{AppState, FanMode};
 use crate::ui::components::common::{hud_panel, paint_fan_icon, segmented_bar};
 use crate::ui::{ThemeAccent, BG_PANEL_ALT, BORDER_DIM, EMERALD, TEXT_HI, TEXT_MID};
 
-pub fn fan_matrix_panel(ui: &mut egui::Ui, state: &mut AppState, accent: ThemeAccent) {
+/// Result of interacting with the fan matrix panel.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FanRequest {
+    pub mode: FanMode,
+    pub duty: u8,
+}
+
+pub fn fan_matrix_panel(
+    ui: &mut egui::Ui,
+    state: &mut AppState,
+    accent: ThemeAccent,
+) -> Option<FanRequest> {
+    let mut request = None;
     hud_panel(ui, accent, false, |ui| {
-        fan_header(ui, state, accent);
+        if let Some(mode) = fan_header(ui, state, accent) {
+            request = Some(FanRequest {
+                mode,
+                duty: state.custom_fan_duty,
+            });
+        }
         ui.add_space(10.0);
         fan_bars(ui, state, accent);
         ui.add_space(4.0);
         telemetry_status(ui, state);
         if state.fan_mode == FanMode::Custom {
             ui.add_space(8.0);
-            custom_duty_slider(ui, state, accent);
+            if custom_duty_slider(ui, state, accent) {
+                request = Some(FanRequest {
+                    mode: FanMode::Custom,
+                    duty: state.custom_fan_duty,
+                });
+            }
         }
     });
+    request
 }
 
-fn fan_header(ui: &mut egui::Ui, state: &mut AppState, accent: ThemeAccent) {
+fn fan_header(
+    ui: &mut egui::Ui,
+    state: &mut AppState,
+    accent: ThemeAccent,
+) -> Option<FanMode> {
+    let mut picked = None;
     ui.horizontal(|ui| {
         let (icon_r, _) = ui.allocate_exact_size(Vec2::splat(18.0), egui::Sense::hover());
         paint_fan_icon(
@@ -38,14 +66,22 @@ fn fan_header(ui: &mut egui::Ui, state: &mut AppState, accent: ThemeAccent) {
 
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             for mode in FanMode::ALL.into_iter().rev() {
-                fan_mode_button(ui, state, accent, mode);
+                if fan_mode_button(ui, state, accent, mode) {
+                    picked = Some(mode);
+                }
                 ui.add_space(4.0);
             }
         });
     });
+    picked
 }
 
-fn fan_mode_button(ui: &mut egui::Ui, state: &mut AppState, accent: ThemeAccent, mode: FanMode) {
+fn fan_mode_button(
+    ui: &mut egui::Ui,
+    state: &mut AppState,
+    accent: ThemeAccent,
+    mode: FanMode,
+) -> bool {
     let sel = state.fan_mode == mode;
     let (r, resp) = ui.allocate_exact_size(Vec2::new(66.0, 22.0), egui::Sense::click());
     ui.painter().rect(
@@ -64,7 +100,9 @@ fn fan_mode_button(ui: &mut egui::Ui, state: &mut AppState, accent: ThemeAccent,
     );
     if resp.clicked() {
         state.fan_mode = mode;
+        return true;
     }
+    false
 }
 
 fn fan_bars(ui: &mut egui::Ui, state: &AppState, accent: ThemeAccent) {
@@ -113,7 +151,8 @@ fn telemetry_status(ui: &mut egui::Ui, state: &AppState) {
     }
 }
 
-fn custom_duty_slider(ui: &mut egui::Ui, state: &mut AppState, accent: ThemeAccent) {
+fn custom_duty_slider(ui: &mut egui::Ui, state: &mut AppState, accent: ThemeAccent) -> bool {
+    let mut changed = false;
     ui.horizontal(|ui| {
         ui.label(
             RichText::new("MANUAL DUTY")
@@ -121,6 +160,9 @@ fn custom_duty_slider(ui: &mut egui::Ui, state: &mut AppState, accent: ThemeAcce
                 .size(10.5)
                 .color(accent.main),
         );
-        ui.add(egui::Slider::new(&mut state.custom_fan_duty, 20..=100).suffix("%"));
+        changed = ui
+            .add(egui::Slider::new(&mut state.custom_fan_duty, 20..=100).suffix("%"))
+            .changed();
     });
+    changed
 }

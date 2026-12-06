@@ -5,7 +5,11 @@ use crate::ui::{
     display_font, ThemeAccent, BG_PANEL_ALT, BORDER_BRIGHT, BORDER_DIM, TEXT_HI, TEXT_MID,
 };
 
-pub fn power_mode_strip(ui: &mut egui::Ui, state: &mut AppState, accent: ThemeAccent) {
+pub fn power_mode_strip(
+    ui: &mut egui::Ui,
+    state: &mut AppState,
+    accent: ThemeAccent,
+) -> Option<PowerMode> {
     ui.horizontal(|ui| {
         ui.label(
             RichText::new("PWR //")
@@ -35,20 +39,29 @@ pub fn power_mode_strip(ui: &mut egui::Ui, state: &mut AppState, accent: ThemeAc
         });
     });
     ui.add_space(8.0);
+    let mut picked = None;
     ui.horizontal(|ui| {
         let spacing = 8.0;
         let total_spacing = spacing * 3.0;
         let btn_w = ((ui.available_width() - total_spacing) / 4.0).max(0.0);
         for (i, mode) in PowerMode::ALL.iter().copied().enumerate() {
-            power_profile_button(ui, &mut state.power_mode, mode, btn_w);
+            if power_profile_button(ui, &mut state.power_mode, mode, btn_w) {
+                picked = Some(mode);
+            }
             if i < 3 {
                 ui.add_space(spacing);
             }
         }
     });
+    picked
 }
 
-fn power_profile_button(ui: &mut egui::Ui, selected: &mut PowerMode, mode: PowerMode, width: f32) {
+fn power_profile_button(
+    ui: &mut egui::Ui,
+    selected: &mut PowerMode,
+    mode: PowerMode,
+    width: f32,
+) -> bool {
     let active = *selected == mode;
     let theme = ThemeAccent::from_rgb(mode.accent_rgb());
     let height = 52.0;
@@ -122,7 +135,9 @@ fn power_profile_button(ui: &mut egui::Ui, selected: &mut PowerMode, mode: Power
 
     if response.clicked() {
         *selected = mode;
+        return true;
     }
+    false
 }
 
 fn power_mode_icon(mode: PowerMode) -> egui::ImageSource<'static> {

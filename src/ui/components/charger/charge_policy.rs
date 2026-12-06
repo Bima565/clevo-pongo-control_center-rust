@@ -4,68 +4,113 @@ use crate::state::{AppState, ChargeMode};
 use crate::ui::components::common::{hud_header, hud_panel};
 use crate::ui::{ThemeAccent, BG_PANEL_ALT, BORDER_BRIGHT, BORDER_DIM, EMERALD, TEXT_HI, TEXT_LOW, TEXT_MID};
 
-pub fn charge_policy_panel(ui: &mut egui::Ui, state: &mut AppState, accent: ThemeAccent) {
+/// A requested charge-policy change from the FlexiCharger panel.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ChargeRequest {
+    pub mode: ChargeMode,
+    pub start: u8,
+    pub stop: u8,
+}
+
+pub fn charge_policy_panel(
+    ui: &mut egui::Ui,
+    state: &mut AppState,
+    accent: ThemeAccent,
+) -> Option<ChargeRequest> {
+    let mut request = None;
     hud_panel(ui, accent, false, |ui| {
         hud_header(ui, accent, "POL //", "FLEXICHARGER POLICY", Some("3 PROFILES"));
 
-        charge_card(
-            ui, accent, state.charger.mode == ChargeMode::Maximum,
-            "01", "MAXIMUM CHARGE",
+        if charge_card(
+            ui,
+            accent,
+            state.charger.mode == ChargeMode::Maximum,
+            "01",
+            "MAXIMUM CHARGE",
             "Always charge to 100% for maximum unplugged runtime.",
-            || state.charger.mode = ChargeMode::Maximum,
-        );
+        ) {
+            state.charger.mode = ChargeMode::Maximum;
+            request = Some(current_request(state));
+        }
         ui.add_space(10.0);
 
-        charge_card(
-            ui, accent, state.charger.mode == ChargeMode::Recommended,
-            "02", "RECOMMENDED (70% - 80%)",
+        if charge_card(
+            ui,
+            accent,
+            state.charger.mode == ChargeMode::Recommended,
+            "02",
+            "RECOMMENDED (70% - 80%)",
             "Start charging below 70% and stop at 80% to extend cell health.",
-            || state.charger.mode = ChargeMode::Recommended,
-        );
+        ) {
+            state.charger.mode = ChargeMode::Recommended;
+            request = Some(current_request(state));
+        }
         ui.add_space(10.0);
 
-        charge_card(
-            ui, accent, state.charger.mode == ChargeMode::Custom,
-            "03", "CUSTOM THRESHOLD",
+        if charge_card(
+            ui,
+            accent,
+            state.charger.mode == ChargeMode::Custom,
+            "03",
+            "CUSTOM THRESHOLD",
             "Set custom start and stop charge percentage limits.",
-            || state.charger.mode = ChargeMode::Custom,
-        );
+        ) {
+            state.charger.mode = ChargeMode::Custom;
+            request = Some(current_request(state));
+        }
 
         ui.add_space(14.0);
-        custom_threshold_inputs(ui, state);
+        if custom_threshold_inputs(ui, state) {
+            request = Some(current_request(state));
+        }
 
         ui.add_space(14.0);
         policy_legend(ui, accent);
     });
+    request
 }
 
-fn custom_threshold_inputs(ui: &mut egui::Ui, state: &mut AppState) {
+fn current_request(state: &AppState) -> ChargeRequest {
+    ChargeRequest {
+        mode: state.charger.mode,
+        start: state.charger.custom_start,
+        stop: state.charger.custom_stop,
+    }
+}
+
+fn custom_threshold_inputs(ui: &mut egui::Ui, state: &mut AppState) -> bool {
+    let mut changed = false;
     ui.add_enabled_ui(state.charger.mode == ChargeMode::Custom, |ui| {
         ui.horizontal(|ui| {
             ui.label(RichText::new("START UNDER").monospace().size(11.0).color(TEXT_MID));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.add(
-                    egui::DragValue::new(&mut state.charger.custom_start)
-                        .range(40..=95)
-                        .suffix("%"),
-                );
+                changed |= ui
+                    .add(
+                        egui::DragValue::new(&mut state.charger.custom_start)
+                            .range(40..=95)
+                            .suffix("%"),
+                    )
+                    .changed();
             });
         });
         ui.add_space(8.0);
         ui.horizontal(|ui| {
             ui.label(RichText::new("STOP AT").monospace().size(11.0).color(TEXT_MID));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.add(
-                    egui::DragValue::new(&mut state.charger.custom_stop)
-                        .range(50..=100)
-                        .suffix("%"),
-                );
+                changed |= ui
+                    .add(
+                        egui::DragValue::new(&mut state.charger.custom_stop)
+                            .range(50..=100)
+                            .suffix("%"),
+                    )
+                    .changed();
             });
         });
         if state.charger.custom_start >= state.charger.custom_stop {
             state.charger.custom_start = state.charger.custom_stop.saturating_sub(5);
         }
     });
+    changed
 }
 
 fn policy_legend(ui: &mut egui::Ui, accent: ThemeAccent) {
@@ -93,8 +138,7 @@ fn charge_card(
     idx: &str,
     title: &str,
     desc: &str,
-    on_click: impl FnOnce(),
-) {
+) -> bool {
     let w = ui.available_width();
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 78.0), egui::Sense::click());
     let p = ui.painter();
@@ -139,6 +183,7 @@ fn charge_card(
     );
 
     if resp.clicked() {
-        on_click();
+        return true;
     }
+    false
 }

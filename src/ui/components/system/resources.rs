@@ -4,7 +4,12 @@ use crate::state::AppState;
 use crate::ui::components::common::{arc_gauge, hud_header, hud_panel};
 use crate::ui::{ThemeAccent, AMBER, BG_PANEL_ALT, CYBER_ICE, TEXT_HI, TEXT_MID};
 
-pub fn resources_panel(ui: &mut egui::Ui, state: &mut AppState, accent: ThemeAccent) {
+pub fn resources_panel(
+    ui: &mut egui::Ui,
+    state: &mut AppState,
+    accent: ThemeAccent,
+) -> Option<u8> {
+    let mut blue_light = None;
     hud_panel(ui, accent, false, |ui| {
         let total_storage_gb: u32 = state.drives.iter().map(|d| d.total_gb).sum();
         hud_header(
@@ -27,9 +32,12 @@ pub fn resources_panel(ui: &mut egui::Ui, state: &mut AppState, accent: ThemeAcc
             ui.add_space(10.0);
             storage_drives(ui, state, accent);
             ui.add_space(12.0);
-            blue_light_slider(ui, state, accent);
+            if blue_light_slider(ui, state, accent) {
+                blue_light = Some(state.blue_light_filter);
+            }
         });
     });
+    blue_light
 }
 
 fn storage_drives(ui: &mut egui::Ui, state: &AppState, accent: ThemeAccent) {
@@ -87,7 +95,8 @@ fn drive_mini_bar(ui: &mut egui::Ui, letter: &str, used_pct: u32, total_gb: u32,
     }
 }
 
-fn blue_light_slider(ui: &mut egui::Ui, state: &mut AppState, accent: ThemeAccent) {
+fn blue_light_slider(ui: &mut egui::Ui, state: &mut AppState, accent: ThemeAccent) -> bool {
+    let mut changed = false;
     ui.vertical(|ui| {
         ui.add_space(4.0);
         ui.label(
@@ -104,6 +113,9 @@ fn blue_light_slider(ui: &mut egui::Ui, state: &mut AppState, accent: ThemeAccen
                 .color(accent.main),
         );
         ui.add_space(6.0);
-        ui.add(egui::Slider::new(&mut state.blue_light_filter, 0..=100).show_value(false));
+        changed = ui
+            .add(egui::Slider::new(&mut state.blue_light_filter, 0..=100).show_value(false))
+            .changed();
     });
+    changed
 }

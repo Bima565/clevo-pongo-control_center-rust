@@ -4,55 +4,83 @@ use crate::state::AppState;
 use crate::ui::components::common::{hud_header, hud_panel};
 use crate::ui::{ThemeAccent, BG_PANEL_ALT, BORDER_BRIGHT, BORDER_DIM, TEXT_HI, TEXT_MID};
 
-pub fn hardware_switches_panel(ui: &mut egui::Ui, state: &mut AppState, accent: ThemeAccent) {
+/// A hardware switch the user toggled in this frame.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SwitchEvent {
+    WinKeyLock,
+    SwapWinFn,
+    FnKeyLock,
+    Touchpad,
+    Camera,
+    Airplane,
+    CapsLock,
+    NumLock,
+    ScrLock,
+}
+
+pub fn hardware_switches_panel(
+    ui: &mut egui::Ui,
+    state: &mut AppState,
+    accent: ThemeAccent,
+) -> Option<SwitchEvent> {
+    let mut event = None;
     hud_panel(ui, accent, false, |ui| {
         hud_header(ui, accent, "IO //", "HARDWARE SWITCHES", Some("9 CHANNELS"));
 
-        let switches: [(egui::ImageSource<'static>, &str, &mut bool); 9] = [
+        let switches: [(egui::ImageSource<'static>, &str, &mut bool, SwitchEvent); 9] = [
             (
                 egui::include_image!("../../../../assets/beranda/win_lock.svg"),
                 "Win Lock",
                 &mut state.prefs.win_key_lock,
+                SwitchEvent::WinKeyLock,
             ),
             (
                 egui::include_image!("../../../../assets/beranda/swap_win_fn.svg"),
                 "Swap Win-Fn",
                 &mut state.prefs.swap_win_fn,
+                SwitchEvent::SwapWinFn,
             ),
             (
                 egui::include_image!("../../../../assets/beranda/fn_lock.svg"),
                 "Fn Lock",
                 &mut state.prefs.fn_key_lock,
+                SwitchEvent::FnKeyLock,
             ),
             (
                 egui::include_image!("../../../../assets/beranda/touchpad.svg"),
                 "Touch Pad",
                 &mut state.prefs.touchpad,
+                SwitchEvent::Touchpad,
             ),
             (
                 egui::include_image!("../../../../assets/beranda/camera.svg"),
                 "Camera",
                 &mut state.prefs.camera,
+                SwitchEvent::Camera,
             ),
             (
                 egui::include_image!("../../../../assets/beranda/airplane.svg"),
                 "Airplane",
                 &mut state.prefs.airplane,
+                SwitchEvent::Airplane,
             ),
             (
                 egui::include_image!("../../../../assets/beranda/caps_lock.svg"),
                 "Caps Lock",
                 &mut state.prefs.caps_lock,
+                SwitchEvent::CapsLock,
             ),
             (
                 egui::include_image!("../../../../assets/beranda/num_lock.svg"),
                 "Num Lock",
                 &mut state.prefs.num_lock,
+                SwitchEvent::NumLock,
             ),
             (
                 egui::include_image!("../../../../assets/beranda/scr_lock.svg"),
                 "Scr Lock",
                 &mut state.prefs.scr_lock,
+                SwitchEvent::ScrLock,
             ),
         ];
 
@@ -60,8 +88,10 @@ pub fn hardware_switches_panel(ui: &mut egui::Ui, state: &mut AppState, accent: 
         for row in 0..3 {
             ui.columns(3, |rcols| {
                 for col in rcols.iter_mut() {
-                    if let Some((icon, name, flag)) = iter.next() {
-                        tactical_switch(col, accent, icon, name, flag);
+                    if let Some((icon, name, flag, kind)) = iter.next() {
+                        if tactical_switch(col, accent, icon, name, flag) {
+                            event = Some(kind);
+                        }
                     }
                 }
             });
@@ -70,6 +100,7 @@ pub fn hardware_switches_panel(ui: &mut egui::Ui, state: &mut AppState, accent: 
             }
         }
     });
+    event
 }
 
 fn tactical_switch(
@@ -78,7 +109,7 @@ fn tactical_switch(
     icon: egui::ImageSource<'static>,
     label: &str,
     active: &mut bool,
-) {
+) -> bool {
     let w = ui.available_width();
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 74.0), egui::Sense::click());
     let p = ui.painter();
@@ -123,5 +154,7 @@ fn tactical_switch(
 
     if resp.clicked() {
         *active = !*active;
+        return true;
     }
+    false
 }

@@ -1,17 +1,24 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod config;
 mod hardware;
 mod logger;
 mod state;
 mod ui;
 
 use eframe::egui::{self, Color32, CornerRadius, Margin, Pos2, Rect, RichText, Stroke, Vec2};
+use config::Settings;
 use hardware::{
+    apply_charge_threshold, apply_fan_duty, apply_fan_mode, apply_power_mode, apply_switch,
     FanMonitor, FanReadings, GlobalHotkeys, HotkeyEvent, KeyboardController, OsdIcon, OsdMessage,
     OsdOverlay, SystemMonitor, SystemReadings,
 };
-use state::{ActiveTab, AppState, KeyboardEffectKind, StorageDrive};
+use state::{ActiveTab, AppState, ChargeMode, FanMode, KeyboardEffectKind, StorageDrive};
+use ui::charger::ChargerAction;
+use ui::components::charger::{ChargeRequest, StartupRequest};
+use ui::components::system::SwitchEvent;
 use ui::keyboard::KeyboardAction;
+use ui::system::SystemAction;
 use ui::{
     paint_hud_grid, ThemeAccent, BG_PANEL, BG_PANEL_ALT, BG_VOID, BORDER_BRIGHT, BORDER_DIM,
     EMERALD, TEXT_HI, TEXT_LOW, TEXT_MID,
@@ -19,6 +26,7 @@ use ui::{
 
 struct PongoControlCenter {
     state: AppState,
+    settings: Settings,
     fan_monitor: FanMonitor,
     system_monitor: SystemMonitor,
     keyboard_ctrl: KeyboardController,
@@ -30,18 +38,140 @@ impl PongoControlCenter {
     fn new(cc: &eframe::CreationContext<'_>) -> Self {
         install_display_font(&cc.egui_ctx);
         egui_extras::install_image_loaders(&cc.egui_ctx);
+        let settings = Settings::load();
         let mut state = AppState::default();
+        restore_from_settings(&mut state, &settings);
         let keyboard_ctrl = KeyboardController::new(state.keyboard.brightness);
         state.keyboard.controller_connected = keyboard_ctrl.is_connected();
         let accent = ThemeAccent::from_rgb(state.current_accent_rgb);
         apply_visuals(&cc.egui_ctx, accent);
-        Self {
+        let mut app = Self {
             state,
+            settings,
             fan_monitor: FanMonitor::start(),
             system_monitor: SystemMonitor::start(),
             keyboard_ctrl,
             hotkeys: GlobalHotkeys::start(cc.egui_ctx.clone()),
             osd: OsdOverlay::start(),
+        };
+        if hardware::bridge().is_some() {
+            logger::info(
+                "OEM",
+                &format!(
+                    "Control bridge online (FlexiCharger supported: {})",
+                    hardware::flexicharger_supported()
+                ),
+            );
+        } else {
+            logger::warn("OEM", "Control bridge unavailable: OEM DLLs not found");
+        }
+        if app.settings.apply_on_startup {
+            logger::info("BOOT", "Apply on startup enabled -> re-applying saved profile");
+            app.apply_saved_settings(true);
+        }
+        app
+    }
+
+    fn capture_settings(&mut self) {
+        self.settings.power_mode = self.state.power_mode;
+        self.settings.fan_mode = self.state.fan_mode;
+        self.settings.custom_fan_duty = self.state.custom_fan_duty;
+        self.settings.charge_mode = self.state.charger.mode;
+        self.settings.custom_charge_start = self.state.charger.custom_start;
+        self.settings.custom_charge_stop = self.state.charger.custom_stop;
+        self.settings.win_key_lock = self.state.prefs.win_key_lock;
+        self.settings.swap_win_fn = self.state.prefs.swap_win_fn;
+        self.settings.fn_key_lock = self.state.prefs.fn_key_lock;
+        self.settings.touchpad = self.state.prefs.touchpad;
+        self.settings.camera = self.state.prefs.camera;
+        self.settings.airplane = self.state.prefs.airplane;
+        self.settings.blue_light_filter = self.state.blue_light_filter;
+        self.settings.apply_on_startup = self.state.apply_on_startup;
+        if let Err(err) = self.settings.save() {
+            logger::error("CFG", &format!("Could not save settings: {err}"));
+        }
+    }
+
+    fn apply_saved_settings(&mut self, announce: bool) {
+        self.capture_settings();
+        let report = hardware::apply_settings(&self.settings);
+        let mut errors = Vec::new();
+        if let Some(bridge) = hardware::bridge() {
+            if !apply_power_mode(bridge, self.settings.power_mode).applied() {
+                errors.push("power mode".to_owned());
+            }
+            let outcome = match self.settings.fan_mode {
+                FanMode::Custom => apply_fan_duty(bridge, self.settings.custom_fan_duty),
+                mode => apply_fan_mode(bridge, mode),
+            };
+            if !outcome.applied() {
+                errors.push("fan mode".to_owned());
+            }
+        } else {
+            errors.push("OEM bridge unavailable".to_owned());
+        }
+        if !report.power_plan {
+            errors.push("windows power plan".to_owned());
+        }
+        if !report.blue_light {
+            errors.push("blue light".to_owned());
+        }
+
+        self.state.last_apply_ok = errors.is_empty();
+        self.state.last_apply_error = if errors.is_empty() {
+            None
+        } else {
+            Some(errors.join(", "))
+        };
+
+        if announce {
+            logger::info(
+                "BOOT",
+                &format!(
+                    "Applied startup profile (ok={}, issues={:?})",
+                    self.state.last_apply_ok, self.state.last_apply_error
+                ),
+            );
+        }
+    }
+
+    fn handle_switch(&mut self, event: SwitchEvent, value: bool) {
+        match event {
+            SwitchEvent::Airplane => {
+                hardware::set_airplane_mode(value);
+            }
+            SwitchEvent::CapsLock | SwitchEvent::NumLock | SwitchEvent::ScrLock => {
+                // Indicator keys: the toggle is a user preference only, the
+                // real state keeps coming from GetKeyState telemetry.
+            }
+            SwitchEvent::WinKeyLock
+            | SwitchEvent::SwapWinFn
+            | SwitchEvent::FnKeyLock
+            | SwitchEvent::Touchpad
+            | SwitchEvent::Camera => {
+                // EC feature bit write, persisted through AppSettings so the
+                // firmware keeps the switch state across reboots.
+                if let Some(bridge) = hardware::bridge() {
+                    apply_switch(bridge, switch_index(event), value);
+                }
+            }
+        }
+    }
+
+    fn apply_charge_request(&mut self, request: ChargeRequest) {
+        self.state.charger.mode = request.mode;
+        self.state.charger.custom_start = request.start;
+        self.state.charger.custom_stop = request.stop;
+        if !hardware::flexicharger_supported() {
+            logger::warn("CHG", "FlexiCharger firmware capability not reported by powerlife");
+        }
+        if let Some(bridge) = hardware::bridge() {
+            let (start, stop) = match request.mode {
+                ChargeMode::Maximum => (95_u8, 100_u8),
+                ChargeMode::Recommended => (70, 80),
+                ChargeMode::Custom => (request.start, request.stop),
+            };
+            apply_charge_threshold(bridge, start, stop);
         }
     }
 
@@ -153,6 +283,38 @@ impl PongoControlCenter {
             &format!("KEYBOARD FX  //  {}/{}", next_idx + 1, all.len()),
         );
     }
+}
+
+fn switch_index(event: SwitchEvent) -> u8 {
+    match event {
+        SwitchEvent::WinKeyLock => 1,
+        SwitchEvent::SwapWinFn => 2,
+        SwitchEvent::FnKeyLock => 3,
+        SwitchEvent::Touchpad => 4,
+        SwitchEvent::Camera => 5,
+        SwitchEvent::Airplane => 6,
+        SwitchEvent::CapsLock => 7,
+        SwitchEvent::NumLock => 8,
+        SwitchEvent::ScrLock => 9,
+    }
+}
+
+fn restore_from_settings(state: &mut AppState, settings: &Settings) {
+    state.power_mode = settings.power_mode;
+    state.current_accent_rgb = settings.power_mode.accent_rgb();
+    state.fan_mode = settings.fan_mode;
+    state.custom_fan_duty = settings.custom_fan_duty;
+    state.charger.mode = settings.charge_mode;
+    state.charger.custom_start = settings.custom_charge_start;
+    state.charger.custom_stop = settings.custom_charge_stop;
+    state.prefs.win_key_lock = settings.win_key_lock;
+    state.prefs.swap_win_fn = settings.swap_win_fn;
+    state.prefs.fn_key_lock = settings.fn_key_lock;
+    state.prefs.touchpad = settings.touchpad;
+    state.prefs.camera = settings.camera;
+    state.prefs.airplane = settings.airplane;
+    state.blue_light_filter = settings.blue_light_filter;
+    state.apply_on_startup = settings.apply_on_startup;
 }
 
 fn install_display_font(ctx: &egui::Context) {
@@ -500,11 +662,42 @@ impl eframe::App for PongoControlCenter {
 
                 egui::ScrollArea::vertical().show(ui, |ui| match self.state.active_tab {
                     ActiveTab::System => {
-                        if let Some(ui::system::SystemAction::SetRefreshRate(hz)) =
-                            ui::system::render(ui, &mut self.state, accent)
-                        {
-                            if let Ok(applied) = hardware::set_display_refresh_hz(hz) {
-                                self.state.display_refresh_hz = applied;
+                        let actions = ui::system::render(ui, &mut self.state, accent);
+                        for action in actions {
+                            match action {
+                                SystemAction::SetRefreshRate(hz) => {
+                                    if let Ok(applied) = hardware::set_display_refresh_hz(hz) {
+                                        self.state.display_refresh_hz = applied;
+                                    }
+                                }
+                                SystemAction::SetPowerMode(mode) => {
+                                    self.state.power_mode = mode;
+                                    if let Some(bridge) = hardware::bridge() {
+                                        apply_power_mode(bridge, mode);
+                                    }
+                                    hardware::set_power_mode(mode);
+                                    self.capture_settings();
+                                }
+                                SystemAction::SetFanMode { mode, duty } => {
+                                    self.state.fan_mode = mode;
+                                    self.state.custom_fan_duty = duty;
+                                    if let Some(bridge) = hardware::bridge() {
+                                        if mode == FanMode::Custom {
+                                            apply_fan_duty(bridge, duty);
+                                        } else {
+                                            apply_fan_mode(bridge, mode);
+                                        }
+                                    }
+                                    self.capture_settings();
+                                }
+                                SystemAction::SetSwitch(event, value) => {
+                                    self.handle_switch(event, value);
+                                    self.capture_settings();
+                                }
+                                SystemAction::SetBlueLight(level) => {
+                                    hardware::set_blue_light_filter(level);
+                                    self.capture_settings();
+                                }
                             }
                         }
                     }
@@ -574,7 +767,30 @@ impl eframe::App for PongoControlCenter {
                             }
                         }
                     }
-                    ActiveTab::FlexiCharger => ui::charger::render(ui, &mut self.state, accent),
+                    ActiveTab::FlexiCharger => {
+                        let actions = ui::charger::render(ui, &mut self.state, accent);
+                        for action in actions {
+                            match action {
+                                ChargerAction::ChargePolicy(request) => {
+                                    self.apply_charge_request(request);
+                                    self.capture_settings();
+                                }
+                                ChargerAction::Startup(request) => match request {
+                                    StartupRequest::ToggleApplyOnStartup(value) => {
+                                        self.state.apply_on_startup = value;
+                                        self.capture_settings();
+                                    }
+                                    StartupRequest::ApplyNow => {
+                                        self.apply_saved_settings(true);
+                                    }
+                                    StartupRequest::SaveNow => {
+                                        self.capture_settings();
+                                        logger::info("CFG", "Profile saved");
+                                    }
+                                },
+                            }
+                        }
+                    }
                 });
             });
     }

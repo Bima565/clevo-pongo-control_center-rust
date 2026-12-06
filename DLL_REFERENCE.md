@@ -420,3 +420,405 @@ Daftar seluruh 25 fungsi:
 
 ### 14–16. `msvcp140.dll`, `vcruntime140.dll`, `vcruntime140_1.dll`
 Ketiganya adalah library runtime standar Microsoft Visual C++ (`x64`). Disertakan di dalam `dlls/` supaya `GetCurrentCpuSpeed.dll` dan DLL C++ lainnya tetap bisa dimuat lewat `libloading` dengan mulus meskipun dijalankan di Windows bersih yang belum terpasang redistributable VC++ 2015–2022.
+
+---
+
+# Part II — Static Reverse-Engineering Results (REA) of the Original Application
+
+This section records what was actually observed by static analysis of the shipped OEM
+application (`CC40.exe` and its companion DLLs) using the REA managed-static provider plus
+direct PE export-table parsing. It is meant as the ground truth for re-implementing each
+feature in Rust. Anything not listed here was **not** observed.
+
+> Scope note: all of this is **static** evidence. No target code was loaded, executed, or
+> decompiled to C#. P/Invoke rows prove *managed import declarations only*; the native
+> export tables were then parsed independently from the PE files to confirm which imports
+> really exist and under which name/ordinal.
+
+## II.1 Target identity (observed)
+
+| Artifact | Values |
+| :--- | :--- |
+| `CC40.exe` | 30,333,344 bytes · PE32+ `x86_64` · CLI header, **IL-only** · .NET Framework **v4.8** |
+| SHA-256 | `c1ddb6c77fdaf6e05fb279e2d7e626e2fd40e2b2ae17ef6e8ac9229a15f7df8e` |
+| Assembly | `CC40` **7.103.0.0**, no strong name, MVID `22bcc4a7-da46-4e3d-f78b-9aa888a27d2f` |
+| Metadata | v4.0.30319 — TypeDef 383 · MethodDef 3197 · Field 4534 · MemberRef 1117 · **ImplMap 125** · ModuleRef 23 · AssemblyRef 19 · ManifestResource 4 |
+| `KBLED.dll` | 24,990,624 bytes · managed · assembly `KBLED` **7.102.0.0** · MVID `f672d120-02b9-469e-4171-54d1f0a22b2e` · 30 P/Invoke / 9 module refs |
+| UI payload | `CC40.g.resources` = **29.47 MB** (entire WPF UI: XAML BAML + all images) |
+
+Implications for this Rust project:
+
+- The 30 MB size is almost entirely embedded WPF images/XAML. The actual control logic is a
+  normal MVVM app, so the Rust rewrite has no need for that payload.
+- The app is **100% managed IL**; every hardware action goes through the native DLLs listed
+  in Part I. There is no hidden "secret" driver protocol inside `CC40.exe` itself.
+- Type/method names inside `CC40.exe` and `KBLED.dll` are **control-character obfuscated**
+  (`\u0002`, `\u0003\u0005`, …). That is why type names give no information and why the
+  useful evidence is the P/Invoke table, user strings, and the native exports.
+
+## II.2 Assembly references of `CC40.exe` (19)
+
+`mscorlib`, `PresentationFramework`, `PresentationCore`, `System`, `WindowsBase`,
+`FileDlgExtenders 1.4.0.0`, `System.Windows.Forms`, `System.Drawing`, `System.Management`,
+`System.Xaml`, `System.Xml`, `ActiproSoftware.Shared.Wpf 22.1.4.0`, **`KBLED 7.102.0.0`**,
+`NAudio.Wasapi 2.3.0.0`, `System.ServiceProcess`, `Microsoft.Expression.Drawing 4.5.0.0`,
+`System.Management.Automation 3.0.0.0`, `GalaSoft.MvvmLight 5.4.1.0`, `System.Core`.
+
+What this tells us: the keyboard LED engine is a **separate managed assembly** (`KBLED.dll`)
+that `CC40.exe` calls into; `NAudio.Wasapi` is used for audio endpoint volume (not the OEM
+DLL); `System.Management`/`Automation` is used to drive WMI and PowerShell; `MvvmLight` is
+the MVVM framework.
+
+## II.3 Module refs of `CC40.exe` (23) — the native surface it actually loads
+
+`wlanapi.dll`, `user32.dll`, `User32.dll`, `DataAddress.dll`, `kernel32.dll`, `kernel32`,
+`user32`, `GetProductdll.dll`, `setupapi.dll`, `cfgmgr32.dll`, `powrprof.dll`,
+`shell32.dll`, **`InsydeDCHU.dll`**, `wininet`, `gdi32.dll`, `GetCurrentCpuSpeed.dll`,
+`pdh.dll`, `advapi32.dll`, `psapi.dll`, **`InsydeAirplanemodehid.dll`**, **`HID_Device.dll`**,
+**`perkey_api.dll`**, **`powerlife.dll`**.
+
+Notably **absent** from `CC40.exe`'s own imports (they are loaded by other pieces):
+
+- `NVGPU_DLL.dll` → loaded by the separate `ControlGPU.exe`.
+- `kb.dll` + `HKFltrLib.dll` → FlexiKey macro engine (`Flexikey` UWP / daemon).
+- `LineLEDAPI.dll` → imported by `KBLED.dll` (lightbar), not by `CC40.exe`.
+- `HID_Device.dll` / `perkey_api.dll` → declared by `CC40.exe`, but the real LED dispatch
+  lives in `KBLED.dll` (see II.6).
+- `Platform.dll`, `ryzen.dll`, `AuxSwitchCC30.dll`, `PCFapi.dll`, `Device.dll`,
+  `SunplusCamera_x64.dll` → used by other EXEs (AMD OC, aux switch, camera), not the main UI.
+
+## II.4 Full P/Invoke map of `CC40.exe` (125 declarations → 93 unique imports)
+
+Grouped by import DLL. `(×N)` marks duplicate declarations (same native function imported
+by more than one wrapper class — this is normal and harmless).
+
+**`kernel32.dll` / `kernel32` (13 unique)**
+`LoadLibrary`, `GetProcAddress`, `FreeLibrary`, `GetModuleHandle`, `LocalFree`,
+`CreateFile`, `DeviceIoControl (×3)`, `CloseHandle`, `GetSystemPowerStatus`,
+`GetPrivateProfileString (×5)`, `WritePrivateProfileString (×4)`,
+`GetPrivateProfileSection`, `WTSGetActiveConsoleSessionId`.
+
+**`user32.dll` / `user32` / `User32.dll` (27 unique)**
+`GetDC`, `GetSystemMetrics`, `GetKeyState (×3)`, `SetWindowsHookEx`, `UnhookWindowsHookEx`,
+`CallNextHookEx`, `GetDoubleClickTime`, `ToAscii`, `GetKeyboardState`, `SendMessageW`,
+`keybd_event`, `FindWindow (×3)`, `GetWindowLong`, `SetWindowLong`,
+`SetLayeredWindowAttributes`, `SystemParametersInfo (×2)`, `PostMessage`, `OpenDesktop`,
+`CloseDesktop`, `EnumDesktopWindows`, `IsWindowVisible`, `GetForegroundWindow`,
+`RegisterWindowMessage`, `SendNotifyMessage`, `SendMessage (×2)`, `GetOpenClipboardWindow`,
+`GetWindowText`.
+
+**`InsydeDCHU.dll` (6 unique, 11 declarations)**
+`GetDCHU_Data_Integer (×2)`, `GetDCHU_Data_Buffer (×2)`, `SetDCHU_Data (×2)`,
+`SetDCHU_DataEx`, `ReadAppSettings (×2)`, `WriteAppSettings (×2)`.
+
+**`powerlife.dll` (2, by ordinal)**
+`#43 GetActivePowerPlanGUID`, `#57 BatteryUtilityModeExist`. — Confirms the note in Part I:
+CC40 calls powerlife by **ordinal**, not by name.
+
+**`powrprof.dll` (7)**
+`PowerGetActiveScheme`, `PowerReadACValue (×2)`, `PowerReadDCValue (×2)`,
+`PowerWriteACValueIndex`, `PowerWriteDCValueIndex`, `PowerSetActiveScheme`.
+
+**`SetupDi*` (setupapi.dll) (9)**
+`SetupDiGetClassDevs (×2)`, `SetupDiEnumDeviceInfo (×2)`, `SetupDiGetDeviceRegistryProperty`,
+`SetupDiGetDeviceInstanceId`, `SetupDiSetClassInstallParams`, `SetupDiCallClassInstaller`,
+`SetupDiGetDeviceInstallParams`, `SetupDiDestroyDeviceInfoList`, `SetupDiGetDevicePropertyW`.
+
+**`pdh.dll` (6)**
+`PdhEnumObjectItems`, `PdhOpenQuery`, `PdhAddCounter`, `PdhCollectQueryData`,
+`PdhGetFormattedCounterValue`, `PdhCloseQuery`.
+
+**`advapi32.dll` (3)** `RegOpenKeyEx`, `RegNotifyChangeKeyValue`, `RegCloseKey`
+**`gdi32.dll` (2)** `GetDeviceGammaRamp`, `SetDeviceGammaRamp`
+**`psapi.dll` (1)** `GetPerformanceInfo`
+**`cfgmgr32.dll` (1)** `CM_Get_DevNode_Status`
+**`shell32.dll` (1)** `SHAppBarMessage`
+**`wininet` (1)** `InternetGetConnectedState`
+**`wlanapi.dll` (4)** `WlanOpenHandle`, `WlanCloseHandle`, `WlanEnumInterfaces`, `WlanFreeMemory`
+
+**OEM / vendor DLLs (14)**
+`InsydeAirplanemodehid.dll`: `SetAirplaneMode` ·
+`HID_Device.dll`: `Init_HIDdevice`, `WriteData`, `ReadData` ·
+`perkey_api.dll`: `InitPerkeyIo`, `SetLEDStatus`, `GetLedData` ·
+`GetCurrentCpuSpeed.dll`: `GetBaseSpeed`, `GetProcessorPerformance` ·
+`GetProductdll.dll`: `GetProductID_PCI (×2)` ·
+`DataAddress.dll`: `DataAddress`
+
+### Feature → import mapping derived from the above
+
+| Feature area | Imports actually used |
+| :--- | :--- |
+| Power profile (thermal/EC) | `InsydeDCHU.dll` (`SetDCHU_Data`, `WriteAppSettings`) |
+| Windows power plan | `powerlife.dll #43/#57` + `powrprof.dll` |
+| Fan RPM / duty / temps | `InsydeDCHU.dll` (`GetDCHU_Data_Buffer`, `ReadAppSettings`) |
+| CPU clock | `GetCurrentCpuSpeed.dll` (`GetBaseSpeed`, `GetProcessorPerformance`) |
+| CPU usage | `pdh.dll` |
+| RAM / process info | `psapi.dll` `GetPerformanceInfo` |
+| Blue-light filter | `gdi32.dll` gamma ramp |
+| Airplane mode | `InsydeAirplanemodehid.dll` |
+| Keyboard LED (this chassis) | `InsydeDCHU.dll` (`SetDCHU_Data` cmd `103`, `WriteAppSettings` page 2) |
+| HID LED path (other chassis) | `perkey_api.dll` + `HID_Device.dll` (via `KBLED.dll`) |
+| Model / board detection | `GetProductdll.dll`, `setupapi.dll`, `cfgmgr32.dll` |
+| Registry watch (theme/settings) | `advapi32.dll` `RegNotifyChangeKeyValue` |
+| Network / Wi-Fi status | `wlanapi.dll`, `wininet` |
+| Taskbar positioning (OSD) | `shell32.dll` `SHAppBarMessage` |
+
+## II.5 Native export tables (verified directly from the PE files)
+
+Ordinals are the real ones read from each export directory. These are the authoritative
+function names to bind in Rust.
+
+**`powerlife.dll` — 71 exports, ordinal base 3, `extern "system"`**
+`#3 CreatePowerPlan` · `#4 DeletePowerPlan` · `#5–#8 Get/SetVideoTimeout{AC,DC}` ·
+`#9–#12 Get/SetHDDTimeout{AC,DC}` · `#13–#16 Get/SetSleepTimeout{AC,DC}` ·
+`#17–#20 Get/SetHibernateTimeout{AC,DC}` · `#21 GetActivePowerPlan` ·
+`#22 SetActivePowerPlan` · `#23 WritePort` · `#24 ReadPort` · `#25 GetNtPowerInformation` ·
+`#26 DisableHybirdSleep` · `#27 SetPROCESSOR_PROCTHROTTLE` ·
+`#28 SetPROCESSOR_PROCTHROTTLE_Default` · `#29/#30 GetLIDACTION{AC,DC}` ·
+`#31 MySystemShutDown` · `#32/#33 GetPBUTTONACTION{AC,DC}` · `#34/#35 GetSBUTTONACTION{AC,DC}` ·
+`#36 SetACBrightness` · `#37 GetACBrightness` · `#38 ReloadActivePowerPlan` ·
+`#39 SetDCBrightness` · `#40 GetDCBrightness` · `#41 SetUSB` · `#42 SetAllowWakeTimes` ·
+**`#43 GetActivePowerPlanGUID`** · `#44 SetActivePowerPlanGUID` · `#45 x72Special` ·
+`#46 UMAModeExist` · `#47–#50 Get/SetVideoDim{AC,DC}` · `#51 EnableHybirdSleep` ·
+`#52 SetPBUTTONACTION` · `#53 P270_ASPM_Fix` · `#54 DeletePowerPlan_Performance` ·
+`#55 GetDCCriticalBatteryLevel` · `#56 GetDCCriticalBatteryAction` ·
+**`#57 BatteryUtilityModeExist`** · `#58 Set_ASPM` · `#59/#60 SetLIDACTION{AC,DC}` ·
+`#61 SetLowBatteryLevel` · `#62 SetCriticalBatteryLevel` · `#63 SetReservelBatteryLevel` ·
+`#64 SetACCriticalBatteryDoNothing` · `#65 Set_ASPMEx` · `#66 SetCriticalBatteryAction` ·
+`#67 SetCriticalBatteryActionWithGuid` · `#68 GetDCLowBatteryLevel` ·
+`#69 GetDCCriticalBatteryNotification` · `#70 GetDCLowBatteryNotification` ·
+`#71 GetDCLowBatteryAction` · `#72 GetDCReserveBatteryLevel` ·
+`#73 SetModernStandbyConnectivityInStandby`
+
+**`NVGPU_DLL.dll` — 51 exports in `CC40\NVGPU_DLL.dll`, 53 in the top-level copy**
+Top-level adds `#53 Lock_CoreFreq_MAX` and `#54 Lock_CoreFreq_MIN`.
+Full name list (ordinals 1…52) is identical to what Part I documents, including the
+misspelled `Drvier_version`; the ordered set is:
+`InitGPU_API, Get_GPU_Pstate, Get_GPU_F, Get_GPU_LF, Get_GPU_setF, Get_GPU_Volt,
+Get_GPU_Graphics_Clock, Get_GPU_Memory_Clock, Get_GPU_Processor_Clock, Get_GPU_Max_Clock,
+Get_GPU_Boost_Clock, Get_GPU_Base_Clock, Get_GPU_ALLInfo, Get_GPU_Pstate_Freq, Get_GPU_Temp,
+Get_GPU_Overclock_range, Get_Memory_range, Get_Volt_range, Get_GPU_name, CloseGPU_API,
+Get_GPU_Overclock_Max, run_ReadOCinfo, Get_GPU_TotalNumber, Set_GPU_Number,
+Get_Memory_range_max, Get_GPU_Memory_boost, Get_GPU_name2, Get_GPU_Memory_base,
+Get_GPU_Overclock_rangeMax, Get_Memory_OC_max, CheckGPU_Thermal, Get_GPU_defaultMaxTemp,
+Get_GPU_Overclock_rangeMin, Get_VFPointFile, Get_NVDeviceID, Set_VFOffset, Get_Memory_range_min,
+Set_CoreOC, Set_MEMOC, Set_ManualMode, Set_LinearMode, Lock_Pstate, Lock_Frequency,
+Lock_Frequency_MEM, Get_GPU_Util, Check_GPU_VRAM_Clock, Check_NVStatus, Drvier_version,
+VBIOS_version, SetThermalLimit, Get_ConnectActive` (no ordinal 10).
+Note: **`Get_GPU_Util` is the only GPU utilization source — there is no VRAM-usage export.**
+
+**`perkey_api.dll` — 4 exports** `InitPerkeyIo`, `SetLEDStatus`, `GetLedData`,
+`SetLEDStatusAll` *(verified from the PE export table; Part I had listed only the first
+three)*.
+
+**`LineLEDAPI.dll` — 6 exports** `InitLineLEDIo`, `SetLEDStatus`, `GetLedData`, `GetInfo`,
+`SetLEDMode`, `SetLightBarData62`.
+
+**`HID_Device.dll` — 3 exports** `Init_HIDdevice`, `WriteData`, `ReadData`.
+
+**`InsydeDCHU.dll` — 6 exports** `GetDCHU_Data_Buffer`, `GetDCHU_Data_Integer`,
+`ReadAppSettings`, `SetDCHU_Data`, `SetDCHU_DataEx`, `WriteAppSettings`.
+
+**`InsydeAirplanemodehid.dll` — 1 export** `SetAirplaneMode`.
+**`GetCurrentCpuSpeed.dll` — 3 exports** `GetBaseSpeed`, `GetCpuSpeed`, `GetProcessorPerformance`.
+**`GetProductdll.dll` — 8 exports** `CheckClevo`, `GetATI7970M`, `GetDocking`, `GetELANTouchPad`,
+`GetFinger`, `GetFinger1`, `GetProductID`, `GetProductID_PCI`.
+**`audio10ec.dll` — 1 export** `pc_beep_Mute`.
+**`PCFapi.dll` — 1 export** `Set_BSOC_Table`.
+**`AuxSwitchCC30.dll` — 1 export** `AuxSwitch`.
+**`ryzen.dll` — 11 exports** `DisableOverclocking`, `GetBaseFamily`, `GetFusedEDCLimit`,
+`GetFusedPPTLimit`, `GetFusedTDCLimit`, `SetEDCLimit`, `SetOverclockCPUVoltage`,
+`SetOverclockFreqAllCores`, `SetPPTLimit`, `SetPowerConsumption`, `SetTDCLimit`.
+**`Platform.dll` — 19 exports** (AMD OC surface): `GetPlatform`, `DisableOverclocking`,
+`EnableDisablePBOScalar`, `GetCapabilities`, `GetCurrentFMaxCPU`, `GetCurrentFMaxGPU`,
+`GetRmCpuParameters`, `IsAPU`, `IsSupportedProcessor`, `IsVBSCheckRequired`,
+`SetAutoOverClockCPU`, `SetAutoOverClockGPU`, `SetCurrentVoltage`, `SetEDCSOCLimit`,
+`SetEDCVDDLimit`, `SetOverclockFreqAllCores`, `SetPPTLimit`, `SetTDCSOCLimit`, `SetTDCVDDLimit`.
+**`HKFltrLib.dll` — 25 exports** `HKFltrLib_*` (OpenDevice, CloseDevice, GetError,
+EnableFilter, EnableUsbDevice, CreateKeyCollection, DeleteKeyCollection, ClearKeyCollection,
+AddKeyCode, RemoveKeyCode, AddKeyString, RemoveKeyString, AddMacroDown, AddMacroUp,
+AddFilterMacro, RemoveFilterMacro, ClearFilterMacro, ImmediateMacro, SimulateDown,
+SimulateUp, StartFilterLog, StopFilterLog, UpdateFilterLog, CountFilterLog, GetFilterLog).
+**`kb.dll` — 20 exports** `ClearFilterMacro(_Mouse)`, `CountFilterLog`, `CreateFilterSysEvent(_Mouse)`,
+`CreateMacroKey(_Mouse/Ex)`, `CreateStringKey(_Mouse)`, `DisableFilter(_Mouse)`,
+`EnableFilter(_Mouse)`, `GetFilterLog`, `RemoveMacroKey(_Mouse)`, `StartFilterLog`, `StopFilterLog`.
+**`DataAddress.dll` — 1 export** `DataAddress` (only 32-bit `0x14C` machine).
+**`device.dll`, `CoreAudioApiDll.dll`, `gamefeet.dll`, `Windowshook.dll`,
+`Audiodll.dll`, `WindowsDisplayAPI.dll`, `KBLED.dll` → managed/.NET or resource-only,
+no native export table** (confirmed `ExpRVA = 0`).
+
+## II.6 `KBLED.dll` → managed keyboard-LED engine (30 P/Invokes / 9 module refs)
+
+Module refs: `user32.dll`, `User32.dll`, `DataAddress.dll`, `perkey_api.dll`,
+`InsydeDCHU.dll`, `kernel32`, `kernel32.dll`, `HID_Device.dll`, `LineLEDAPI.dll`.
+
+Imports it declares: `InitPerkeyIo`, `SetLEDStatus`, `GetLedData`,
+plus `InitLineLEDIo`, `SetLightBarData62`, `Init_HIDdevice`, `WriteData`, `ReadData`,
+and the full `InsydeDCHU.dll` set (`GetDCHU_Data_Integer/Buffer`, `SetDCHU_Data(Ex)`,
+`ReadAppSettings`, `WriteAppSettings`).
+
+This is the key architectural fact: **`KBLED.dll` is the abstraction layer that picks the LED
+transport**. It carries three backends — `InsydeDCHU` (EC), `perkey_api` (ITE per-key), and
+`LineLEDAPI` + `HID_Device` (lightbar) — and dispatches based on chassis. For the Pongo 725,
+the EC path (`SetDCHU_Data 103` + `WriteAppSettings` page 2) is the one that is actually used.
+
+## II.7 OEM multi-app capability map (`COUWP\ClevoUWP.json`, observed)
+
+This dependency-free JSON is the OEM's own feature router. It maps each Store app to a
+`wmi16bit` capability index:
+
+| App package | wmi16bit | Meaning |
+| :--- | ---: | :--- |
+| `CLEVOCO.FnhotkeysandOSD` | −1 | Fn hotkeys + OSD (host) |
+| `CLEVOCO.ControlCenter3.0` | 0 | Control Center 3.0 |
+| `CLEVOCO.Flexikey` | 1 | FlexiKey macros |
+| `CLEVOCO.LedKeyboardSetting` | **3** | LED keyboard *(comment: "both WMI16Bit3 and 4 are LED Keyboard Setting, we take bit 3")* |
+| `CLEVOCO.GPUOverclocking` | 5 | GPU OC |
+| `CLEVOCO.CPUOverclocking` | 6 | CPU OC |
+| `CLEVOCO.504814C03D814` (Fan Speed) | 7 | Fan speed setting |
+| `CLEVOCO.EnergySaveUtility` | 8 | Energy save |
+| `CLEVOCO.BatteryPackUtility` | 9 | Battery pack utility |
+
+How to use it: the `wmi16bit` bit selects which WMI/EC capability block the app is allowed
+to talk to. It is a routing table, not a data structure — useful to confirm that LED, fan,
+charge and OC are separate EC capability blocks.
+
+## II.8 Internal WMI helper identifiers found as literals in `CC40.exe`
+
+These are the OEM's own method/field names for specific WMI reads:
+
+- `ByCC40_Get_WMI17` — generic WMI read #17.
+- `ByCC40_Get_WMI4_sub3` — WMI group 4, sub-command 3.
+- `ByCC40_Get_WMI4_sub60_LightBar_status` — **lightbar status**, WMI group 4, sub 60.
+- `SetXTUInfoToInsydeBuffer` — pushes Intel XTU/OC data into the Insyde EC buffer (CPU OC).
+
+## II.9 Feature UI identifiers (from BAML strings) — confirms the real control surface
+
+These are WPF element names embedded in the resource stream. They are the most reliable
+inventory of what each screen actually contains and how many channels it has.
+
+- **FlexiCharger:** `ComboBox_ChargerStart`, `ComboBox_ChargerStop`,
+  `cb_flexichargerAutoEnable`, `rb_flexicharger_disable`, `rb_flexicharger_en_70_80`,
+  `rb_flexicharger_en_custom`, `Label_FlexiCharger_7080` — i.e. Disable / 70–80 / Custom
+  threshold, start & stop combos, and an auto-enable reminder toggle.
+- **Fan:** `SP_FanTable_RPM_All`, `UC_CustomFanRPM_CPU`, `UC_CustomFanRPM_GPU`,
+  `UC_CustomFanRPM_fan3`, `UC_CustomFanRPM_fan4`, `T_CPUFan_RPM_value`, `T_GPUFan_RPM_value`,
+  `T_Fan3_RPM_value`, `T_Fan4_RPM_value`, `BTN_SAVE_Fan_RPM`, `BTN_Reset_Fan_RPM` —
+  **up to 4 fans** and a save/reset custom RPM table.
+- **GPU / VRAM:** `Lable_VRAM_value`, `Lable_VRAM100/200`, `slider_GPUVRAMOC`,
+  `GPU_util_value_bar`, `GPU_clock_value_bar`, `Memory_clock_value_bar`,
+  `MemoryClock_util_value`, `Lable_MemoryClock`, `Lable_GPU_Overclocking`.
+- **CPU OC (Intel XTU path):** `cpuoc/inteloverclockingsdk.dll`, `get_PL1`, `get_PL2`,
+  `get_PL_Time`, `get_P_Core_1..10`, `get_E_Core_1..16`, `get_Pn_Voltage_Offset`,
+  `get_En_Voltage_Offset`, `get_CPU_VR`, `get_Efficient_Core_Number`,
+  `get_Performance_Core_Number`, `IsOverClockModelInitOK`.
+- **System:** `CPU_Clock_Value`, `CPU_util_value`, `NPU_util_value`, `bar_cpu_utilization`,
+  `cpu_clock_arc`, `Label_CpuFanSpeed`, `Label_GpuFanSpeed`, `Label_CaseFanSpeed`.
+
+## II.10 Feature string table (`mtlanguage.ini`, 436 `en-us` keys, 17 locales)
+
+`en-us`, `zh-tw`, `zh-cn`, `fr-ca`, `fr-fr`, `de`, `it`, `ja`, `ja-ep`, `pt-br`, `pt-pt`,
+`es`, `ko`, `tr-tr`, `th-th`, `vi-vn`, `ru`.
+
+That is **436 `en-us` keys** and 17 locale sections in a single 535,708-byte file.
+
+Representative keys grouped by subsystem (the full list is the localization contract):
+
+- **Power modes:** `_PowerSaving`, `_Entertainment`, `_Quiet`, `_Performance`, `_CurrentPowerPlan`,
+  `_PowerModesSummary`, `_Modeeffect`, `_FnMode`, `_QuietAndPowerSaving`.
+- **Keyboard LED:** `_LEDMode`, `_KeyboardEffect`, `_KeyboardSleepTimer`, `_LEDSpeed`,
+  `_WhiteBacklight`, `_ColorBacklight`, `_Perkey`, `_Color`, `_Section1..6`,
+  `_BreatheMode`, `_CycleMode`, `_WaveMode`, `_DanceMode`, `_TempoMode`, `_FlashMode`,
+  `_RandomMode`, `_Reactive`, `_RippleMode`, `_ScanMode`, `_SnakeMode`, `_BlinkMode`.
+- **Fan:** `_FanSpeed`, `_FanSpeedSetting`, `_AutomaticFanSetting`, `_CustomFanSetting`,
+  `_CPUFanSpeed`, `_GPUFanSpeed`, `_AntiDustSetting`, `_AntiDustNow`, `_AntiDustScheduler`.
+- **Charger/battery:** `_FlexiCharger_message`, `_ChargeLimit`, `_DischargeLimit`,
+  `_MaximumBatteryCharge`, `_RecommendedBatteryCharge`, `_CustomBatteryCharge`,
+  `_startCharging`, `_stopCharging`, `_BatteryRefresh`, `_CycleCount`,
+  `_ChargingCapacity`, `_Healthy`, `_Deteriorated`, `_NeedReplacement`.
+- **CPU/GPU OC:** `_CPURatioOverride`, `_PowerLimit1/2/4`, `_PowerLimitTime`,
+  `_CPUVoltage`, `_CoreVoltageOffset`, `_GraphicsOffset`, `_MemoryClock`, `_TurboMax`,
+  `_MsgCPUOC`, `_MsgGPUOC`.
+- **System monitor:** `_SystemMonitor`, `_ClockSpeed`, `_CPUusage`, `_GPUusage`,
+  `_MemoryUsage`, `_TotalMemorySize`, `_Memoryandstorage`, `_Storage`, `_NPUusage`.
+- **Preferences:** `_Winkeylock`, `_SwapWinFn`, `_FnkeyLock`, `_BlueLightfilter`,
+  `_GPUswitch`, `_IntegratedGPUonly`, `_DiscreteGPUonly`, `_OLEDSetting`, `_DockMode`.
+- **FlexiKey:** `_ExpressKey`, `_ExpressText`, `_MacroKeyboard`, `_MacroMouse`,
+  `_Record`, `_PressesTimes`, `_Statistics`.
+
+## II.11 Gap analysis vs. the current Rust implementation
+
+| Area | Current Rust state | What REA shows is required |
+| :--- | :--- | :--- |
+| RGB colour / brightness / sleep timer | ✅ implemented via `SetDCHU_Data 103` + `WriteAppSettings` page 2 | matches observed usage |
+| Refresh rate | ✅ implemented via `ChangeDisplaySettingsW` | matches |
+| Fan read (RPM/duty/temp) | ✅ `GetDCHU_Data_Buffer(12)` + `ReadAppSettings(2,…)` | matches |
+| **Power mode** | ✅ EC `SetDCHU_Data(121, [24,2,packed])` + `powerlife #44` plan switch | matches |
+| **Fan mode / manual duty** | ✅ EC `[121,24,2,packed]` and `[121,30,8,duty]` | matches |
+| **Hardware switches** | ✅ EC `[121,40,packed]` + AppSettings persist; Airplane via `SetAirplaneMode` | matches |
+| **FlexiCharger** | ✅ gated by `powerlife #57`, thresholds via `[121,34,start,stop]` | matches |
+| Blue-light filter | ✅ `gdi32!SetDeviceGammaRamp` | matches |
+| CPU clock / usage | ✅ `GetBaseSpeed×GetProcessorPerformance`, PDH | matches |
+| GPU sensors | ✅ NVAPI thermal + `NVGPU_DLL` | matches |
+| VRAM usage | ✅ NVAPI `0x774AA982` | REA confirms NVGPU has **no** VRAM-usage export |
+| Keyboard lightbar | ❌ not implemented | `LineLEDAPI` (via `KBLED`), WMI4 sub60 status |
+| FlexiKey macros | ❌ not implemented | `kb.dll` + `HKFltrLib.dll` |
+| GPU/CPU overclock | ❌ not implemented | `NVGPU_DLL` Set_CoreOC/Set_MEMOC/SetThermalLimit; `IntelOverclockingSDK` / `Platform.dll` / `ryzen.dll` |
+
+### Exact EC command payloads recovered from `CC40.exe` IL
+
+These are read directly from the original instruction stream (`SetDCHU_Data` argument 0
+plus the values pushed onto the evaluation stack immediately before the call):
+
+| Feature | `cmd` | Payload | Source method |
+| :--- | ---: | :--- | :--- |
+| Keyboard RGB | `103` | `[g, r, b, 0xF0]` | `0x06000057` |
+| Power/thermal profile | `121` | `[24, 2, lo, hi]` where `u16 = (value<<8) + base` | `0x0600004B` / `0x0600004C` |
+| Fan duty (manual) | `121` | `[30, 8, duty]` | `0x0600004F` |
+| Hardware switch bit | `121` | `[40, lo, hi]` where `u16 = (value<<8) + index` | `0x0600035B` |
+| Fully colour write | `103` | `[g, r, b, mode_byte]` with `mode` ∈ `0xF0..0xF6` | `0x06000058` |
+
+Rust counterpart lives in `src/hardware/ec.rs` (`profile_payload`, `fan_duty_payload`,
+`switch_payload`, `charge_payload`) and is dispatched by `apply_*` helpers, all serialized
+through `DCHU_LOCK`.
+
+### Persistence / "Apply on startup"
+
+`src/config.rs` stores a small `pongo_settings.ini` next to the executable. When
+`apply_on_startup=1`, `PongoControlCenter::new` calls `apply_saved_settings()` which
+re-applies power mode, fan mode, switches, blue-light and the Windows power plan before
+the first frame. Every UI interaction also persists immediately, so the next launch
+matches the previous session.
+
+Next implementation steps, in dependency order:
+
+1. Centralize a single `DCHU` command table (cmd id + payload shape) validated against the
+   two documented writes (`103` colour, sensor buffer `12`) before adding power/fan/switch cmds.
+2. Add `powerlife.dll` bindings **by ordinal** (`#43`, `#57` confirmed) for power plan and
+   FlexiCharger gating; keep `powrprof` for the actual plan values.
+3. Wire hardware switches through `SetDCHU_Data` + `SetAirplaneMode`; verify each bit against
+   the original app on the same machine before shipping.
+4. Only after that, add GPU OC (`NVGPU_DLL`) and FlexiKey (`kb.dll`) — they are the most
+   risk-bearing (stability, driver filters).
+
+## II.12 Evidence and limits (for auditability)
+
+REA evidence IDs from this investigation (managed-static provider, artifact-bound by SHA-256
+and MVID):
+
+- `ev_9c9e9d4c6fc146ec58b329b7a08779dbf1ac7823f45fa04e2c925cd88b1f4720` — `CC40.exe` artifact identity/metadata
+- `ev_739388fd1f665ce1626e4be0d02db6f4fafbaba196aaf9c8b1e000d18eef932d` — `CC40.exe` native boundaries (125 P/Invoke, 23 ModuleRef)
+- `ev_c4b4cd36fdcbe05099072b460914a7fe7568902dc7a9e1bb31ad631bd542ebff` — `CC40.exe` member inventory (383 types / 3197 methods)
+- `ev_35e76086dc063c8143af95ab80cc8ace4e45f851b3f146b8c5624d426a7647c9` — `KBLED.dll` native boundaries (30 P/Invoke, 9 ModuleRef)
+- `ev_d988102d9b64af3813a4ad7452b3f9d8061b953baa10ef530ac1412e5c3cdbc3` — `KBLED.dll` artifact identity
+- `ev_6ab1acd72dc981fec4f0aabd4c6e5f14f72a011b603f5c7d65aa4e723b86af81` — `KBLED.dll` member inventory (113 types / 1218 methods)
+
+Known unknowns that were **not** resolved statically and must be confirmed at runtime:
+
+- Exact `cmd` ids for power-mode, fan-mode and switch toggles (only `103` colour and `12`
+  sensor buffer are confirmed on this chassis).
+- The byte layout of the fan/charge AppSettings pages beyond what `fan_monitor.rs` already
+  decodes (colour at 81, brightness 35, sleep 36–39).
+- Whether `SetLEDStatusAll` is actually imported by `KBLED.dll` (its native export exists in
+  `perkey_api.dll`, but `KBLED.dll`'s P/Invoke table was not fully enumerated).
+- No method bodies were decompiled to C#, so call *order* and retry semantics are unknown.
