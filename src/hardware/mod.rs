@@ -5,6 +5,7 @@ mod hotkey;
 mod keyboard;
 mod monitors;
 mod osd;
+pub mod startup;
 
 /// Global mutex serializing all calls into InsydeDCHU.dll across threads
 /// so fan polling and RGB keyboard writes never deadlock inside the OEM DLL.

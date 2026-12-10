@@ -67,6 +67,11 @@ impl PongoControlCenter {
         }
         // Materialize the settings file on first launch so the user can inspect it.
         app.capture_settings();
+        // The toggle reflects the real Windows logon task when one exists.
+        if hardware::startup::is_enabled() {
+            app.settings.apply_on_startup = true;
+            app.state.apply_on_startup = true;
+        }
         logger::info(
             "CFG",
             &format!(
@@ -107,15 +112,18 @@ impl PongoControlCenter {
         self.capture_settings();
         let report = hardware::apply_settings(&self.settings);
         let mut errors = Vec::new();
+        // With the logon task on, a firmware persistence failure is expected and
+        // covered by re-applying the settings file at startup.
+        let startup_apply = self.settings.apply_on_startup;
         if let Some(bridge) = hardware::bridge() {
-            if !apply_power_mode(bridge, self.settings.power_mode).applied() {
+            if !apply_power_mode(bridge, self.settings.power_mode).applied() && !startup_apply {
                 errors.push("power mode".to_owned());
             }
             let outcome = match self.settings.fan_mode {
                 FanMode::Custom => apply_fan_duty(bridge, self.settings.custom_fan_duty),
                 mode => apply_fan_mode(bridge, mode),
             };
-            if !outcome.applied() {
+            if !outcome.applied() && !startup_apply {
                 errors.push("fan mode".to_owned());
             }
             for (event, enabled) in [
@@ -125,7 +133,7 @@ impl PongoControlCenter {
                 (SwitchEvent::Touchpad, self.settings.touchpad),
                 (SwitchEvent::Camera, self.settings.camera),
             ] {
-                if !apply_switch(bridge, switch_index(event), enabled).applied() {
+                if !apply_switch(bridge, switch_index(event), enabled).applied() && !startup_apply {
                     errors.push(format!("{event:?}"));
                 }
             }
@@ -225,6 +233,7 @@ impl PongoControlCenter {
                     write_outcome_result(
                         "Hardware switch",
                         apply_switch(bridge, switch_index(event), value),
+                        self.state.apply_on_startup,
                     )
                 })
                 .unwrap_or_else(|| Err("InsydeDCHU hardware bridge is unavailable.".to_owned())),
@@ -243,6 +252,7 @@ impl PongoControlCenter {
             write_outcome_result(
                 "Charge threshold",
                 apply_charge_threshold(bridge, start, stop),
+                self.state.apply_on_startup,
             )
         } else {
             Err("InsydeDCHU hardware bridge is unavailable.".to_owned())
@@ -747,6 +757,8 @@ impl eframe::App for PongoControlCenter {
                         let (badge_text, badge_color) =
                             if self.state.hardware_action_error.is_some() {
                                 ("HARDWARE // ACTION FAILED", Color32::from_rgb(251, 191, 36))
+                            } else if self.state.apply_on_startup {
+                                ("LIVE // STARTUP APPLY ON", EMERALD)
                             } else if self.state.fan_monitor_connected
                                 && self.state.system_monitor_connected
                             {
@@ -814,6 +826,7 @@ impl eframe::App for PongoControlCenter {
                                             write_outcome_result(
                                                 "EC power profile",
                                                 apply_power_mode(bridge, mode),
+                                                self.state.apply_on_startup,
                                             )
                                         })
                                         .unwrap_or_else(|| {
@@ -843,7 +856,11 @@ impl eframe::App for PongoControlCenter {
                                             } else {
                                                 apply_fan_mode(bridge, mode)
                                             };
-                                            write_outcome_result("Fan control", outcome)
+                                            write_outcome_result(
+                                                "Fan control",
+                                                outcome,
+                                                self.state.apply_on_startup,
+                                            )
                                         })
                                         .unwrap_or_else(|| {
                                             Err("InsydeDCHU hardware bridge is unavailable."
@@ -960,8 +977,29 @@ impl eframe::App for PongoControlCenter {
                                 }
                                 ChargerAction::Startup(request) => match request {
                                     StartupRequest::ToggleApplyOnStartup(value) => {
-                                        self.state.apply_on_startup = value;
-                                        self.capture_settings();
+                                        match hardware::startup::set_enabled(value) {
+                                            Ok(()) => {
+                                                self.state.apply_on_startup = value;
+                                                self.capture_settings();
+                                                logger::info(
+                                                    "BOOT",
+                                                    &format!(
+                                                        "Windows logon startup {}",
+                                                        if value { "registered" } else { "removed" }
+                                                    ),
+                                                );
+                                                self.record_hardware_action(
+                                                    "Startup task",
+                                                    Ok(()),
+                                                );
+                                            }
+                                            Err(error) => {
+                                                self.record_hardware_action(
+                                                    "Startup task",
+                                                    Err(error),
+                                                );
+                                            }
+                                        }
                                     }
                                     StartupRequest::ApplyNow => {
                                         self.apply_saved_settings(true);
@@ -1009,10 +1047,17 @@ fn apply_fan_readings(state: &mut AppState, readings: FanReadings) {
     state.fan_monitor_error = None;
 }
 
-fn write_outcome_result(label: &str, outcome: WriteOutcome) -> Result<(), String> {
+fn write_outcome_result(
+    label: &str,
+    outcome: WriteOutcome,
+    startup_apply: bool,
+) -> Result<(), String> {
     match outcome {
         WriteOutcome::Applied => Ok(()),
         WriteOutcome::Rejected => Err(format!("{label} was rejected by the OEM driver.")),
+        // The firmware cannot persist this value, but the logon task re-applies
+        // it from the settings file, so it is not a failure when that is on.
+        WriteOutcome::PersistenceFailed if startup_apply => Ok(()),
         WriteOutcome::PersistenceFailed => Err(format!(
             "{label} changed live but could not be saved to firmware."
         )),
