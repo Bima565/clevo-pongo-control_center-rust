@@ -13,7 +13,7 @@ use hardware::{
     FanMonitor, FanReadings, GlobalHotkeys, HotkeyEvent, KeyboardController, OsdIcon, OsdMessage,
     OsdOverlay, SystemMonitor, SystemReadings, WriteOutcome,
 };
-use state::{ActiveTab, AppState, ChargeMode, FanMode, KeyboardEffectKind, StorageDrive};
+use state::{ActiveTab, AppState, ChargeMode, FanMode, KeyboardEffectKind, PowerMode, StorageDrive};
 use ui::charger::ChargerAction;
 use ui::components::charger::{ChargeRequest, StartupRequest};
 use ui::components::system::SwitchEvent;
@@ -145,6 +145,9 @@ impl PongoControlCenter {
         if !report.power_plan {
             errors.push("windows power plan".to_owned());
         }
+        if let Err(error) = self.apply_profile_refresh_rate(self.settings.power_mode) {
+            errors.push(error);
+        }
         if !report.blue_light {
             errors.push("blue light".to_owned());
         }
@@ -168,6 +171,40 @@ impl PongoControlCenter {
                 ),
             );
         }
+    }
+
+    /// Power Saving drops the panel to 60 Hz; every other profile restores the
+    /// last high-refresh mode. Mirrors what CC40 does when a mode is picked.
+    fn apply_profile_refresh_rate(&mut self, mode: PowerMode) -> Result<(), String> {
+        static LAST_HIGH_HZ: std::sync::atomic::AtomicU32 =
+            std::sync::atomic::AtomicU32::new(144);
+        use std::sync::atomic::Ordering;
+
+        let target = if mode == PowerMode::PowerSaving {
+            if self.state.display_refresh_hz > 60 {
+                LAST_HIGH_HZ.store(self.state.display_refresh_hz, Ordering::Relaxed);
+            }
+            60
+        } else {
+            LAST_HIGH_HZ.load(Ordering::Relaxed).max(60)
+        };
+
+        let result = hardware::set_display_refresh_hz(target)
+            .map(|hz| self.state.display_refresh_hz = hz)
+            .map_err(|error| format!("Display refresh rate: {error}"));
+        if result.is_ok() {
+            let pstate = hardware::read_gpu_pstate()
+                .map(|state| format!("P{state}"))
+                .unwrap_or_else(|| "unknown".to_owned());
+            logger::info(
+                "PWR",
+                &format!(
+                    "Refresh rate -> {target} Hz for {} (dGPU {pstate})",
+                    mode.label()
+                ),
+            );
+        }
+        result
     }
 
     fn handle_switch(&mut self, event: SwitchEvent, value: bool) {
@@ -787,7 +824,12 @@ impl eframe::App for PongoControlCenter {
                                         hardware::set_power_mode(mode),
                                         "Windows power plan could not be changed.",
                                     );
-                                    let action_result = combine_results(ec_result, plan_result);
+                                    let refresh_result =
+                                        self.apply_profile_refresh_rate(mode);
+                                    let action_result = combine_results(
+                                        combine_results(ec_result, plan_result),
+                                        refresh_result,
+                                    );
                                     self.record_hardware_action("Power mode", action_result);
                                     self.capture_settings();
                                 }

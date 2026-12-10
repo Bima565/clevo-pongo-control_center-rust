@@ -211,10 +211,15 @@ fn floating_telemetry(
         );
     } else {
         let off_center = Pos2::new(center.x, rect.max.y - 14.0);
+        let reason = if power_mode == PowerMode::PowerSaving {
+            "GPU SUSPENDED  //  POWER SAVING"
+        } else {
+            "GPU IDLE  //  OPTIMUS PARKED"
+        };
         painter.text(
             off_center,
             egui::Align2::CENTER_CENTER,
-            "GPU SUSPENDED  //  POWER SAVING",
+            reason,
             display_font(12.0),
             Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 160),
         );

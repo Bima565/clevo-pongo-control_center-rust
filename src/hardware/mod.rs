@@ -25,5 +25,6 @@ pub use keyboard::KeyboardController;
 pub use keyboard::fx as keyboard_fx;
 pub use monitors::{FanMonitor, FanReadings, SystemMonitor, SystemReadings};
 pub use monitors::system::set_display_refresh_hz;
+pub use monitors::system::read_gpu_pstate;
 pub use osd::{OsdIcon, OsdMessage, OsdOverlay};
 

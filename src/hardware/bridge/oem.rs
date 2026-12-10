@@ -148,7 +148,6 @@ impl OemBridge {
 
     /// Persisted DCHU application settings (page/offset/len), used by CC40 to
     /// remember power mode, switch flags and keyboard state across reboots.
-    #[allow(dead_code)]
     pub fn read_settings(&self, page: i32, offset: i32, len: usize) -> Option<Vec<u8>> {
         let func = self.read_settings?;
         let mut buf = vec![0_u8; len];
@@ -157,14 +156,42 @@ impl OemBridge {
         (rc >= 0).then_some(buf)
     }
 
+    /// Write persisted settings and verify them by reading the value back.
+    ///
+    /// `WriteAppSettings` returns the stack-cookie check result (always 0), so
+    /// its status proves nothing; and the DLL silently skips the IOCTL when
+    /// `page*256 + offset + len` exceeds the 4096-byte settings space.
     pub fn write_settings(&self, page: i32, offset: i32, data: &[u8]) -> bool {
         let Some(func) = self.write_settings else {
             return false;
         };
-        let _guard = DCHU_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        settings_write_succeeded(unsafe {
-            func(page, offset, data.len() as i32, data.as_ptr())
-        })
+        const SETTINGS_SPACE: i32 = 0x1000;
+        let end = (page << 8) + offset + data.len() as i32;
+        if page < 0 || offset < 0 || end > SETTINGS_SPACE {
+            crate::logger::warn(
+                "DCHU",
+                &format!(
+                    "Refusing to write AppSettings beyond the {SETTINGS_SPACE}-byte space (page {page}, offset {offset}, len {}, end {end})",
+                    data.len()
+                ),
+            );
+            return false;
+        }
+        {
+            let _guard = DCHU_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            let _ = unsafe { func(page, offset, data.len() as i32, data.as_ptr()) };
+        }
+        let verified = self
+            .read_settings(page, offset, data.len())
+            .map(|stored| stored == data)
+            .unwrap_or(false);
+        if !verified {
+            crate::logger::warn(
+                "DCHU",
+                &format!("AppSettings write not verified at page {page}, offset {offset}"),
+            );
+        }
+        verified
     }
 
     /// Active Windows power scheme GUID (powerlife `#43`).
@@ -199,10 +226,6 @@ impl OemBridge {
     }
 }
 
-fn settings_write_succeeded(status: i32) -> bool {
-    status == 1
-}
-
 impl Drop for OemBridge {
     fn drop(&mut self) {
         BRIDGE_READY.store(false, Ordering::Relaxed);
@@ -213,19 +236,6 @@ impl Drop for OemBridge {
                 }
             }
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::settings_write_succeeded;
-
-    #[test]
-    fn only_dchu_write_success_status_is_accepted() {
-        assert!(settings_write_succeeded(1));
-        assert!(!settings_write_succeeded(0));
-        assert!(!settings_write_succeeded(-1));
-        assert!(!settings_write_succeeded(4096));
     }
 }
 

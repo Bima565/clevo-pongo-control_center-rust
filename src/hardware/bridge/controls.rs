@@ -70,11 +70,13 @@ impl ApplyReport {
 }
 
 /// Switch the active Windows power scheme to match a thermal profile.
+/// Quiet keeps the balanced plan (low fan noise comes from the EC profile
+/// itself) while Power Saving goes to the saver plan.
 pub fn set_power_mode(mode: PowerMode) -> bool {
     let guid = match mode {
         PowerMode::Performance => GUID_HIGH_PERFORMANCE,
-        PowerMode::Entertainment => GUID_BALANCED,
-        PowerMode::PowerSaving | PowerMode::Quiet => GUID_POWER_SAVER,
+        PowerMode::Entertainment | PowerMode::Quiet => GUID_BALANCED,
+        PowerMode::PowerSaving => GUID_POWER_SAVER,
     };
 
     #[cfg(windows)]

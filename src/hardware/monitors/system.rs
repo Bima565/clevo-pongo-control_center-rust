@@ -679,6 +679,7 @@ struct NvApiThermal {
     get_sensors: unsafe extern "C" fn(*mut std::ffi::c_void, *mut u8) -> i32,
     get_policy_status: Option<unsafe extern "C" fn(*mut std::ffi::c_void, *mut u8) -> i32>,
     get_memory_info: Option<unsafe extern "C" fn(*mut std::ffi::c_void, *mut u8) -> i32>,
+    get_current_pstate: Option<unsafe extern "C" fn(*mut std::ffi::c_void, *mut u32) -> i32>,
     unload: Option<unsafe extern "C" fn() -> i32>,
 }
 
@@ -690,6 +691,7 @@ impl NvApiThermal {
     const ID_THERMAL_GET_SENSORS: u32 = 0x65FE_3AAD;
     const ID_THERMAL_POLICIES_GET_STATUS: u32 = 0xE9C4_25A1;
     const ID_MEMORY_GET_INFO: u32 = 0x774AA982;
+    const ID_GET_CURRENT_PSTATE: u32 = 0x927D_A4F6; // NvAPI_GPU_GetCurrentPstate
 
     const SENSORS_V2_SIZE: usize = 168; // version(4) + mask(4) + reserved(32) + temps[32](128)
     const POLICY_STATUS_V2_SIZE: usize = 56; // version(4) + count(4) + entries[4](48)
@@ -729,6 +731,7 @@ impl NvApiThermal {
             let p_sens = query(Self::ID_THERMAL_GET_SENSORS);
             let p_pol = query(Self::ID_THERMAL_POLICIES_GET_STATUS);
             let p_mem = query(Self::ID_MEMORY_GET_INFO);
+            let p_pstate = query(Self::ID_GET_CURRENT_PSTATE);
             let p_unload = query(Self::ID_UNLOAD);
 
             if p_init.is_null() || p_enum.is_null() || p_sens.is_null() {
@@ -792,9 +795,17 @@ impl NvApiThermal {
                 get_sensors,
                 get_policy_status: (!p_pol.is_null()).then(|| std::mem::transmute(p_pol)),
                 get_memory_info: (!p_mem.is_null()).then(|| std::mem::transmute(p_mem)),
+                get_current_pstate: (!p_pstate.is_null()).then(|| std::mem::transmute(p_pstate)),
                 unload: (!p_unload.is_null()).then(|| std::mem::transmute(p_unload)),
             })
         }
+    }
+
+    /// Current GPU P-state (0 = maximum performance, 8/12 = idle). Read-only.
+    fn current_pstate(&self) -> Option<u32> {
+        let func = self.get_current_pstate?;
+        let mut pstate = 0_u32;
+        (unsafe { func(self.gpu_handle, &mut pstate) } == 0).then_some(pstate)
     }
 
     fn sample(&self) -> Option<(GpuThermalReadings, GpuVramReadings)> {
@@ -904,4 +915,17 @@ impl Drop for NvApiThermal {
             }
         }
     }
+}
+
+/// Current dGPU P-state through NVAPI (`NvAPI_GPU_GetCurrentPstate`), or
+/// `None` when nvapi64 or the GPU is unavailable. Read-only: reports whether
+/// Optimus has parked the dGPU without waking it.
+#[cfg(windows)]
+pub fn read_gpu_pstate() -> Option<u32> {
+    NvApiThermal::load().and_then(|nv| nv.current_pstate())
+}
+
+#[cfg(not(windows))]
+pub fn read_gpu_pstate() -> Option<u32> {
+    None
 }
