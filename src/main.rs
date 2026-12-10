@@ -1149,6 +1149,17 @@ fn apply_system_readings(state: &mut AppState, sys: SystemReadings) {
     }
     state.mem_usage_pct = sys.mem_usage_pct;
     state.mem_total_gb = sys.mem_total_gb;
+    state.network_down_mbps = sys.network_rx_mbps;
+    state.network_up_mbps = sys.network_tx_mbps;
+    const NET_HISTORY: usize = 60;
+    state.network_down_history.push(sys.network_rx_mbps);
+    state.network_up_history.push(sys.network_tx_mbps);
+    if state.network_down_history.len() > NET_HISTORY {
+        state.network_down_history.remove(0);
+    }
+    if state.network_up_history.len() > NET_HISTORY {
+        state.network_up_history.remove(0);
+    }
     if !sys.drives.is_empty() {
         state.drives = sys
             .drives

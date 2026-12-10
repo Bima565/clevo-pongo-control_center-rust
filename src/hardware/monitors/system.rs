@@ -37,6 +37,12 @@ pub struct GpuVramReadings {
     pub total_mb: Option<u32>,
 }
 
+#[derive(Debug, Clone, Copy, Default)]
+pub struct NetworkThroughput {
+    pub rx_mbps: f32,
+    pub tx_mbps: f32,
+}
+
 #[derive(Debug, Clone)]
 pub struct SystemReadings {
     pub cpu_clock_mhz: Option<u32>,
@@ -47,6 +53,8 @@ pub struct SystemReadings {
     pub gpu_usage_pct: Option<u32>,
     pub gpu_thermals: GpuThermalReadings,
     pub gpu_vram: GpuVramReadings,
+    pub network_rx_mbps: f32,
+    pub network_tx_mbps: f32,
     pub mem_usage_pct: u32,
     pub mem_total_gb: u32,
     pub drives: Vec<DriveReading>,
@@ -85,11 +93,91 @@ impl SystemMonitor {
 }
 
 #[cfg(windows)]
+struct NetworkSampler {
+    prev: Option<(std::time::Instant, u64, u64)>,
+}
+
+#[cfg(windows)]
+impl NetworkSampler {
+    fn new() -> Self {
+        Self { prev: None }
+    }
+
+    fn sample(&mut self) -> NetworkThroughput {
+        use windows::Win32::NetworkManagement::Ndis::IfOperStatusUp;
+
+        let (rx_bytes, tx_bytes) = read_interface_octets(IfOperStatusUp);
+        let now = std::time::Instant::now();
+        let Some((prev_time, prev_rx, prev_tx)) = self.prev.replace((now, rx_bytes, tx_bytes))
+        else {
+            return NetworkThroughput::default();
+        };
+        let secs = now.duration_since(prev_time).as_secs_f32();
+        if secs <= 0.0 {
+            return NetworkThroughput::default();
+        }
+        let rx = rx_bytes.saturating_sub(prev_rx) as f32 * 8.0 / secs / 1_000_000.0;
+        let tx = tx_bytes.saturating_sub(prev_tx) as f32 * 8.0 / secs / 1_000_000.0;
+        NetworkThroughput {
+            rx_mbps: rx,
+            tx_mbps: tx,
+        }
+    }
+}
+
+#[cfg(windows)]
+fn read_interface_octets(up: windows::Win32::NetworkManagement::Ndis::IF_OPER_STATUS) -> (u64, u64) {
+    use windows::Win32::NetworkManagement::IpHelper::{
+        FreeMibTable, GetIfTable2, MIB_IF_TABLE2,
+    };
+
+    const IF_TYPE_TUNNEL: u32 = 131;
+
+    let mut table: *mut MIB_IF_TABLE2 = std::ptr::null_mut();
+    if unsafe { GetIfTable2(&mut table) }.0 != 0 || table.is_null() {
+        return (0, 0);
+    }
+    let mut rx = 0_u64;
+    let mut tx = 0_u64;
+    unsafe {
+        let count = (*table).NumEntries as usize;
+        let rows = std::slice::from_raw_parts((*table).Table.as_ptr(), count);
+        for row in rows {
+            if row.OperStatus != up
+                || row.Type == windows::Win32::NetworkManagement::IpHelper::IF_TYPE_SOFTWARE_LOOPBACK
+                || row.Type == IF_TYPE_TUNNEL
+            {
+                continue;
+            }
+            rx += row.InOctets;
+            tx += row.OutOctets;
+        }
+        FreeMibTable(table as *const core::ffi::c_void);
+    }
+    (rx, tx)
+}
+
+#[cfg(not(windows))]
+struct NetworkSampler;
+
+#[cfg(not(windows))]
+impl NetworkSampler {
+    fn new() -> Self {
+        Self
+    }
+
+    fn sample(&mut self) -> NetworkThroughput {
+        NetworkThroughput::default()
+    }
+}
+
+#[cfg(windows)]
 fn monitor_system(sender: mpsc::Sender<SystemReadings>) {
     let mut cpu_times = CpuTimesSampler::new();
     let cpu_dll = CpuSpeedDll::load();
     let gpu_dll = NvGpuDll::load();
     let mut nvapi_thermal: Option<NvApiThermal> = None;
+    let mut net_sampler = NetworkSampler::new();
 
     loop {
         let cpu_clock_mhz = cpu_dll.as_ref().and_then(|d| d.read_clock_mhz());
@@ -131,6 +219,7 @@ fn monitor_system(sender: mpsc::Sender<SystemReadings>) {
         let battery = read_battery_status();
         let lock_keys = read_lock_keys();
         let display_refresh_hz = read_display_refresh_hz();
+        let network = net_sampler.sample();
 
         let readings = SystemReadings {
             cpu_clock_mhz,
@@ -141,6 +230,8 @@ fn monitor_system(sender: mpsc::Sender<SystemReadings>) {
             gpu_usage_pct,
             gpu_thermals,
             gpu_vram,
+            network_rx_mbps: network.rx_mbps,
+            network_tx_mbps: network.tx_mbps,
             mem_usage_pct,
             mem_total_gb,
             drives,
